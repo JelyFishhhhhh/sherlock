@@ -22,6 +22,8 @@ def load_results(xml_path: Path) -> dict[tuple[str, str], bool]:
         test_name, _, site = testcase.get("name", "").partition("[")
         if test_name not in CHECK_NAMES or not site.endswith("]"):
             continue
+        if testcase.find("skipped") is not None:
+            continue  # Inconclusive (WAF / flagged site): neither pass nor fail.
         passed = testcase.find("failure") is None and testcase.find("error") is None
         results[(site[:-1], CHECK_NAMES[test_name])] = passed
     return results
