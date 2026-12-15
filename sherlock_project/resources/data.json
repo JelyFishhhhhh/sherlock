@@ -1269,6 +1269,7 @@
     "errorMsg": "Not found",
     "errorType": "message",
     "isNSFW": true,
+    "trustErrorMsg": true,
     "url": "https://www.imagefap.com/profile/{}",
     "urlMain": "https://www.imagefap.com/",
     "username_claimed": "blue"
@@ -1847,6 +1848,7 @@
   "Patched": {
     "errorMsg": "The member you specified is either invalid or doesn't exist.",
     "errorType": "message",
+    "trustErrorMsg": true,
     "url": "https://patched.sh/User/{}",
     "urlMain": "https://patched.sh/",
     "username_claimed": "blue"

@@ -450,9 +450,10 @@ def sherlock(
                                 break
                     if not error_flag:
                         query_status = QueryStatus.AVAILABLE
-                    elif r.status_code >= 400:
+                    elif r.status_code >= 400 and not net_info.get("trustErrorMsg"):
                         # Blocked / rate limited / error page without errorMsg proves
-                        # nothing either way (some sites serve real profiles as 404).
+                        # nothing either way. Sites that serve real profiles with a
+                        # 4xx status opt out with "trustErrorMsg": true.
                         error_context = f"HTTP {r.status_code}"
                         query_status = QueryStatus.UNKNOWN
                     else:

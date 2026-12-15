@@ -19,6 +19,10 @@
         "regexCheck": { "type": "string" },
         "isNSFW": { "type": "boolean" },
         "possibleFalsePositive": { "type": "boolean" },
+        "trustErrorMsg": {
+          "type": "boolean",
+          "description": "message errorType only: errorMsg alone decides, ignoring the HTTP status (for sites that serve real profiles with a 4xx status)."
+        },
         "headers": { "type": "object" },
         "request_payload": { "type": "object" },
         "__comment__": {
