@@ -1,7 +1,10 @@
 name: Modified Target Validation
 
+# pull_request (not pull_request_target): GitHub blocks pull_request_target on
+# public repos by default, and it would hand fork PRs a write token. Fork PRs get
+# a read-only token, so they get the job summary but no PR comment.
 on:
-  pull_request_target:
+  pull_request:
     branches:
       - master
     paths:
@@ -107,8 +110,14 @@ jobs:
           )
           echo "$summary" > validation_summary.md
 
-      - name: Announce validation results
+      - name: Write validation summary
         if: steps.discover-modified.outputs.changed_targets != ''
+        run: cat validation_summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Announce validation results
+        if: >-
+          steps.discover-modified.outputs.changed_targets != '' &&
+          github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/github-script@v8
         with:
           script: |
