@@ -15,14 +15,18 @@ CHECK_NAMES: dict[str, str] = {"test_false_pos": "F+", "test_false_neg": "F-"}
 MIN_COVERAGE = 0.9
 
 
-def load_results(xml_path: Path) -> dict[tuple[str, str], bool]:
-    """Map (site, check) to whether that check passed."""
+def load_results(xml_path: Path, include_skipped: bool = False) -> dict[tuple[str, str], bool]:
+    """Map (site, check) to whether that check passed.
+
+    Skipped checks are left out unless include_skipped (then they map to True);
+    that form is only for counting which checks ran.
+    """
     results: dict[tuple[str, str], bool] = {}
     for testcase in ET.parse(xml_path).getroot().iter("testcase"):
         test_name, _, site = testcase.get("name", "").partition("[")
         if test_name not in CHECK_NAMES or not site.endswith("]"):
             continue
-        if testcase.find("skipped") is not None:
+        if testcase.find("skipped") is not None and not include_skipped:
             continue  # Inconclusive (WAF / flagged site): neither pass nor fail.
         passed = testcase.find("failure") is None and testcase.find("error") is None
         results[(site[:-1], CHECK_NAMES[test_name])] = passed
@@ -77,7 +81,9 @@ def main() -> int:
             return 2
 
     base, head = load_results(args.base), load_results(args.head)
-    if not base or len(base.keys() & head.keys()) < MIN_COVERAGE * len(base):
+    # Coverage counts skipped checks: an inconclusive check still ran.
+    ran = load_results(args.head, include_skipped=True)
+    if not base or len(base.keys() & ran.keys()) < MIN_COVERAGE * len(base):
         print(f"Error: incomplete results (base {len(base)} checks, head {len(head)}); "
               "the PR run likely crashed. See the workflow logs.")
         return 2
