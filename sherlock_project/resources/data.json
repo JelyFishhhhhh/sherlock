@@ -845,6 +845,26 @@
     "urlMain": "https://f3.cool/",
     "username_claimed": "blue"
   },
+  "Facebook": {
+    "__comment__": "With browser navigation headers, logged-out profile/page URLs render route comet.fbweb.CometProfilePlusLoggedOutRoute; missing usernames render comet.fbweb.CometErrorRoute (language independent). Private, restricted or deactivated profiles also get the error route, so they are reported as not found. Without the Sec-Fetch headers Facebook returns HTTP 400 (reported as unknown).",
+    "errorMsg": [
+      "\"canonicalRouteName\":\"comet.fbweb.CometErrorRoute\"",
+      "<title>Log into Facebook</title>"
+    ],
+    "errorType": "message",
+    "headers": {
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9",
+      "Sec-Fetch-Dest": "document",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Site": "none",
+      "Sec-Fetch-User": "?1"
+    },
+    "regexCheck": "^[a-zA-Z0-9.]{3,50}(?<!\\.com|\\.org|\\.net)$",
+    "url": "https://www.facebook.com/{}",
+    "urlMain": "https://www.facebook.com/",
+    "username_claimed": "zuck"
+  },
   "Fameswap": {
     "errorType": "status_code",
     "url": "https://fameswap.com/user/{}",
@@ -1294,10 +1314,16 @@
     "username_claimed": "blue"
   },
   "Instagram": {
-    "errorType": "status_code",
-    "url": "https://instagram.com/{}",
-    "urlMain": "https://instagram.com/",
-    "urlProbe": "https://imginn.com/{}",
+    "__comment__": "First-party probe of the logged-out instagram.com profile page (previously used the third-party imginn.com mirror, now behind a Cloudflare challenge). With Sec-Fetch-Mode: navigate, existing users render PolarisLoggedOutDesktopWWWProfileRoute and missing users PolarisErrorRoute. Without that header every profile renders the error route.",
+    "errorMsg": "\"canonicalRouteName\":\"comet.igweb.PolarisErrorRoute\"",
+    "errorType": "message",
+    "headers": {
+      "Accept-Language": "en-US,en;q=0.9",
+      "Sec-Fetch-Mode": "navigate"
+    },
+    "regexCheck": "^[a-zA-Z0-9._]{1,30}$",
+    "url": "https://www.instagram.com/{}/",
+    "urlMain": "https://www.instagram.com/",
     "username_claimed": "instagram"
   },
   "Instapaper": {
@@ -1495,16 +1521,19 @@
     "username_claimed": "john"
   },
   "LinkedIn": {
-    "errorType": "status_code",
+    "__comment__": "Public profiles are served logged out with HTTP 200. Missing vanity URLs get HTTP 999 with a JS redirect to /authwall, but LinkedIn also serves that authwall to throttled clients and for profiles with restricted public visibility, so 'not found' is not conclusive; found results are reliable.",
+    "errorMsg": [
+      "/authwall?trk=",
+      "LinkedIn Login, Sign in | LinkedIn"
+    ],
+    "errorType": "message",
     "headers": {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-      "Accept-Language": "en-US,en;q=0.9",
-      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9"
     },
-    "regexCheck": "^[a-zA-Z0-9]{3,100}$",
-    "request_method": "GET",
-    "url": "https://linkedin.com/in/{}",
-    "urlMain": "https://linkedin.com",
+    "regexCheck": "^[a-zA-Z0-9-]{3,100}$",
+    "url": "https://www.linkedin.com/in/{}",
+    "urlMain": "https://www.linkedin.com/",
     "username_claimed": "paulpfeister"
   },
   "Linktree": {
@@ -2609,15 +2638,16 @@
     "username_claimed": "Aimilios"
   },
   "Twitter": {
+    "__comment__": "First-party probe of the logged-out x.com profile page (previously used the third-party nitter.privacydev.net mirror, now dead). Missing users get HTTP 404 'User Profile Not Found'; reserved paths redirect to the home/login page. 429 or other errors without these markers are reported as unknown.",
     "errorMsg": [
-      "<div class=\"error-panel\"><span>User ",
-      "<title>429 Too Many Requests</title>"
+      "<title>User Profile Not Found",
+      "<meta property=\"og:url\" content=\"https://x.com/\"/>",
+      "<title>X - The Everything App"
     ],
     "errorType": "message",
     "regexCheck": "^[a-zA-Z0-9_]{1,15}$",
     "url": "https://x.com/{}",
     "urlMain": "https://x.com/",
-    "urlProbe": "https://nitter.privacydev.net/{}",
     "username_claimed": "blue"
   },
   "Typeracer": {
@@ -3253,13 +3283,17 @@
     "username_claimed": "green"
   },
   "threads": {
-    "errorMsg": "<title>Threads \u2022 Log in</title>",
+    "__comment__": "Logged-out profile pages render for existing users; missing users redirect to the login page when Sec-Fetch-Mode: navigate is sent (bare SPA shell titled 'Threads' otherwise).",
+    "errorMsg": [
+      "<title>Threads \u2022 Log in</title>",
+      "<title>Threads</title>"
+    ],
     "errorType": "message",
     "headers": {
       "Sec-Fetch-Mode": "navigate"
     },
-    "url": "https://www.threads.net/@{}",
-    "urlMain": "https://www.threads.net/",
+    "url": "https://www.threads.com/@{}",
+    "urlMain": "https://www.threads.com/",
     "username_claimed": "zuck"
   },
   "toster": {
