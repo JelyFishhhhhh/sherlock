@@ -44,6 +44,8 @@ from sherlock_project.result import QueryResult
 from sherlock_project.notify import QueryNotify
 from sherlock_project.notify import QueryNotifyPrint
 from sherlock_project.sites import SitesInformation
+from sherlock_project.graph import write_graph_report
+from sherlock_project.graph_render import validate_output_path
 from colorama import init
 from argparse import ArgumentTypeError
 
@@ -724,7 +726,21 @@ def main():
         help="Ignore upstream exclusions (may return more false positives)",
     )
 
+    parser.add_argument(
+        "--graph",
+        metavar="OUTPUT.html",
+        default=None,
+        help="Merge results of all usernames (aliases), fetch found profiles for "
+        "evidence and write a scored relationship graph (HTML + JSON).",
+    )
+
     args = parser.parse_args()
+
+    if args.graph:
+        try:
+            validate_output_path(args.graph)
+        except ValueError as error:
+            parser.error(str(error))
 
     # If the user presses CTRL-C, exit gracefully without throwing errors
     signal.signal(signal.SIGINT, handler)
@@ -843,6 +859,7 @@ def main():
                 all_usernames.append(name)
         else:
             all_usernames.append(username)
+    graph_results = {}
     for username in all_usernames:
         results = sherlock(
             username,
@@ -852,6 +869,7 @@ def main():
             proxy=args.proxy,
             timeout=args.timeout,
         )
+        graph_results[username] = results
 
         if args.output:
             result_file = args.output
@@ -959,6 +977,9 @@ def main():
 
         print()
     query_notify.finish()
+
+    if args.graph:
+        write_graph_report(graph_results, args.graph, timeout=args.timeout, proxy=args.proxy)
 
 
 if __name__ == "__main__":
