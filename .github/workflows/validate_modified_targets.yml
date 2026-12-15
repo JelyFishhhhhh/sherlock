@@ -58,6 +58,10 @@ jobs:
           # The schema is data too (only read by jsonschema); without the PR's
           # copy, any PR adding a manifest field fails against the base schema.
           git show pr:sherlock_project/resources/data.schema.json > sherlock_project/resources/data.schema.json
+          # Run the PR's engine and tests too: pull_request has a read-only token,
+          # and base tests cannot honor manifest fields the PR introduces
+          # (e.g. possibleFalsePositive, request_method).
+          git checkout pr -- sherlock_project tests
 
       - name: Discover modified targets
         id: discover-modified
