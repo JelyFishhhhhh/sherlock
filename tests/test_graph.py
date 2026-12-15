@@ -1,5 +1,9 @@
 """Offline tests for the alias graph (no network)."""
+import ast
 import json
+import math
+import sys
+from typing import ClassVar
 
 from sherlock_project import graph, graph_fetch
 from sherlock_project.graph import Account, Profile
@@ -95,20 +99,22 @@ def test_same_site_logo_is_not_avatar_evidence():
     assert [e.kind for e in evidence] == ["same_site"]
 
 
-def test_score_noisy_or_and_low_confidence_down_weighting():
+def test_score_fellegi_sunter_and_low_confidence_down_weighting():
+    # Replaces the noisy-OR test: an account scores max(prior, best pair posterior).
     strong = _account("A", "https://a.io/x")
     linked = _account("B", "https://b.io/x")
     flaky = _account("C", "https://c.io/x", low=True)
     lonely = _account("D", "https://d.io/x")
-    evidence = [graph.Evidence(strong.id, linked.id, "link", graph.WEIGHT_LINK, "")]
+    evidence = [graph.Evidence(strong.id, linked.id, "link", graph.match_weight("link"), "")]
 
     scores = graph.score_accounts([strong, linked, flaky, lonely], evidence)
 
-    expected = round(1 - (1 - graph.BASE_CLAIMED) * (1 - graph.WEIGHT_LINK), 3)
+    pair = graph.pair_probability({"link": graph.MATCH_WEIGHTS["link"]})
+    expected = round(max(graph.PRIOR_CLAIMED, pair), 3)
     assert scores[strong.id] == scores[linked.id] == expected
-    assert scores[lonely.id] == graph.BASE_CLAIMED
-    assert scores[flaky.id] == graph.BASE_LOW_CONFIDENCE
-    assert all(0 <= s <= 1 for s in scores.values())
+    assert scores[lonely.id] == round(graph.PRIOR_CLAIMED, 3)
+    assert scores[flaky.id] == round(graph.PRIOR_LOW_CONFIDENCE, 3)
+    assert all(graph.P_MIN <= s <= graph.P_MAX for s in scores.values())
 
 
 def test_low_confidence_page_link_is_down_weighted():
@@ -118,7 +124,10 @@ def test_low_confidence_page_link_is_down_weighted():
 
     [link] = [e for e in graph.find_evidence([flaky, real], profiles) if e.kind == "link"]
 
-    assert link.weight == graph.WEIGHT_LINK * graph.LOW_CONFIDENCE_FACTOR
+    f = graph.FLAGGED_FP_RATE
+    ratio = 2 ** graph.MATCH_WEIGHTS["link"]
+    assert link.weight == math.log2((1 - f) * ratio + f)
+    assert abs(link.weight) <= abs(graph.MATCH_WEIGHTS["link"])
 
 
 def test_build_graph_and_outputs(tmp_path):
@@ -174,7 +183,7 @@ def _serve(handler_body):
     import threading
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        hits = []
+        hits: ClassVar[list] = []
 
         def log_message(self, *args):
             pass
@@ -278,7 +287,7 @@ def test_shared_link_between_accounts_linking_same_personal_site():
     evidence = [e for e in graph.find_evidence([gh, tw, im], profiles) if e.kind == "shared_link"]
 
     assert [(e.source, e.target, e.weight) for e in evidence] == [
-        (gh.id, im.id, graph.WEIGHT_SHARED_LINK)]
+        (gh.id, im.id, graph.MATCH_WEIGHTS["shared_link"])]
 
 
 def test_shared_link_needs_alias_in_url():
@@ -306,11 +315,12 @@ def test_via_site_through_monkeypatched_get(monkeypatch):
            if e.kind == "via_site"}
 
     assert calls == [(PERSONAL_SITE, graph.MAX_PAGE_BYTES)]  # Fetched once, via _get.
-    assert via[(gh.id, tw.id)].weight == graph.WEIGHT_VIA_SITE
+    assert via[(gh.id, tw.id)].weight == graph.MATCH_WEIGHTS["via_site"]
     assert "jelyf1shhhhhh.w1nter.cc" in via[(gh.id, tw.id)].detail
     # A low-confidence page doing the linking is down-weighted.
-    assert via[(flaky.id, tw.id)].weight == graph.WEIGHT_VIA_SITE * graph.LOW_CONFIDENCE_FACTOR
-    assert graph.score_accounts([gh], list(via.values()))[gh.id] > graph.BASE_CLAIMED
+    assert via[(flaky.id, tw.id)].weight == graph.match_weight("via_site", low_confidence=True)
+    expected = max(graph.PRIOR_CLAIMED, graph.pair_probability({"via_site": graph.MATCH_WEIGHTS["via_site"]}))
+    assert graph.score_accounts([gh, tw], [via[(gh.id, tw.id)]])[gh.id] == round(expected, 3)
 
 
 def test_one_hop_caps_are_honored(monkeypatch):
@@ -338,7 +348,7 @@ def test_link_candidates_are_capped_and_http_only():
 
 
 def test_via_site_reads_same_host_scripts_of_spa_shell(monkeypatch):
-    gh, tw, im = _onehop_accounts()
+    gh, tw, _ = _onehop_accounts()
     hm = _account("HackMD", "https://hackmd.io/@JelyFishhhhhh", ("JelyFishhhhhh",))
     shell = (b'<div id="root"></div><script src="https://cdn.example/lib.js"></script>'
              b'<script type="module" src="/assets/a.js"></script>'
@@ -436,8 +446,8 @@ def test_via_site_collapses_to_one_item_per_pair():
 
     via = [e for e in graph.find_evidence([gh, tw, im], profiles, pages) if e.kind == "via_site"]
 
-    assert [(e.source, e.target, e.weight) for e in via] == [(gh.id, tw.id, graph.WEIGHT_VIA_SITE)]
-    assert graph.score_accounts([gh], via)[gh.id] < 0.7
+    assert [(e.source, e.target, e.weight) for e in via] == \
+        [(gh.id, tw.id, graph.MATCH_WEIGHTS["via_site"])]
 
 
 def test_via_site_skipped_when_direct_link_exists():
@@ -521,3 +531,214 @@ def test_get_deadline_covers_trickled_headers(monkeypatch):
     assert graph._get(f"http://127.0.0.1:{server.server_port}/", 1, None, 1000) is None
     assert time.monotonic() - started < 1 * graph.DEADLINE_FACTOR + 1
     server.shutdown()
+
+
+# --- Fellegi-Sunter calibration and scoring --------------------------------
+
+def _calibration_module(monkeypatch):
+    import importlib.util
+    import pathlib
+
+    path = pathlib.Path(__file__).resolve().parent.parent / "devel" / "calibrate_graph_weights.py"
+    spec = importlib.util.spec_from_file_location("calibrate_graph_weights", path)
+    module = importlib.util.module_from_spec(spec)
+    # dataclasses resolve their module by name; monkeypatch removes it again afterwards.
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _synthetic_patterns(rng, n, lam, m, u, missing=()):
+    counts = {}
+    for _ in range(n):
+        probs = m if rng.random() < lam else u
+        pattern = tuple(None if i in missing else int(rng.random() < p) for i, p in enumerate(probs))
+        counts[pattern] = counts.get(pattern, 0) + 1
+    return counts
+
+
+def test_clopper_pearson_bounds_match_reference_values(monkeypatch):
+    calib = _calibration_module(monkeypatch)
+
+    # Zero events: exact bound 1 - 0.05^(1/n), the rule of three gives ~3/n.
+    assert math.isclose(calib.cp_upper(0, 15696), 1 - 0.05 ** (1 / 15696), rel_tol=1e-9)
+    assert abs(calib.cp_upper(0, 15696) - 3 / 15696) < 0.01 * 3 / 15696
+    # Textbook one-sided 95% values for 1/10 and 9/10.
+    assert math.isclose(calib.cp_upper(1, 10), 0.39416, abs_tol=1e-4)
+    assert math.isclose(calib.cp_lower(9, 10), 0.60584, abs_tol=1e-4)
+    # Independent reference: the binomial tail at the bound equals alpha.
+    p = calib.cp_upper(3, 50)
+    assert math.isclose(sum(math.comb(50, i) * p ** i * (1 - p) ** (50 - i) for i in range(4)),
+                        0.05, abs_tol=1e-9)
+    p = calib.cp_lower(7, 40)
+    assert math.isclose(sum(math.comb(40, i) * p ** i * (1 - p) ** (40 - i) for i in range(7, 41)),
+                        0.05, abs_tol=1e-9)
+    assert calib.cp_lower(0, 100) == 0.0 and calib.cp_upper(5, 5) == 1.0
+
+
+def test_em_recovers_known_parameters_on_synthetic_data(monkeypatch):
+    import random
+
+    calib = _calibration_module(monkeypatch)
+    kinds = ("a", "b", "c", "d")
+    true_m, true_u = (0.6, 0.4, 0.3, 0.5), (0.01, 0.02, 0.05, 0.01)
+    rng = random.Random(1969)
+    non_matches = _synthetic_patterns(rng, 200_000, 0.0, true_m, true_u)
+    # Group "within" never observes kind "d" (like same_site); "alias" does.
+    groups = {"within": _synthetic_patterns(rng, 20_000, 0.2, true_m, true_u, missing=(3,)),
+              "alias": _synthetic_patterns(rng, 5_000, 0.05, true_m, true_u)}
+
+    u = calib.estimate_u(non_matches, kinds)
+    result = calib.run_em(groups, u, kinds)
+
+    assert result.converged
+    assert abs(result.lam["within"] - 0.2) < 0.02
+    assert abs(result.lam["alias"] - 0.05) < 0.02
+    for kind, expected in zip(kinds, true_m):
+        assert abs(result.m[kind] - expected) < 0.06, kind
+    for kind, expected in zip(kinds, true_u):
+        assert expected <= u[kind] < expected * 1.15, kind  # Upper bounds, close to truth.
+    weights = calib.conservative_weights(result, non_matches, kinds)
+    for kind in kinds:
+        assert weights[kind]["m_lo"] <= result.m[kind]
+        assert 0 <= weights[kind]["w_bits"] <= math.log2(weights[kind]["m_lo"] / weights[kind]["u_hi"]) + 1e-9
+
+
+def test_estimate_u_is_an_upper_bound_and_skips_missing(monkeypatch):
+    calib = _calibration_module(monkeypatch)
+
+    u = calib.estimate_u({(0, None): 15_694, (0, 1): 2}, ("never", "partly"))
+
+    assert math.isclose(u["never"], calib.cp_upper(0, 15_696))  # ~3 / n, never 0.
+    assert u["partly"] == calib.cp_upper(2, 2) == 1.0  # Only the 2 observed pairs count.
+
+
+def test_calibration_constants_block_round_trips(tmp_path, monkeypatch):
+    calib = _calibration_module(monkeypatch)
+    target = tmp_path / "g.py"
+    target.write_text(f"x = 1\n{calib.BEGIN_MARK}\nold\n{calib.END_MARK}\ny = 2\n")
+    m = {kind: 0.5 for kind in calib.KINDS}
+    u = {kind: 0.01 for kind in calib.KINDS}
+
+    calib.write_constants(calib.constants_block(m, u, 0.25, 0.9, "2026-01-01"), str(target))
+    namespace = {node.targets[0].id: ast.literal_eval(node.value)
+                 for node in ast.parse(target.read_text()).body if isinstance(node, ast.Assign)}
+
+    assert namespace["FS_M"] == m and namespace["FS_U"] == u
+    assert namespace["FS_LAMBDA"] == 0.25 and namespace["y"] == 2
+
+
+def test_match_weights_are_floored_capped_log2_m_over_u_and_match_json():
+    import pathlib
+
+    for kind, weight in graph.MATCH_WEIGHTS.items():
+        m, u = graph.FS_M[kind], graph.FS_U[kind]
+        raw = math.log2(m / u) if m > 0 else 0.0
+        assert weight == min(graph.WEIGHT_CAP_BITS, max(0.0, raw))
+        assert 0 <= m < 1 and 0 < u <= 1
+    report = json.loads((pathlib.Path(__file__).resolve().parent.parent
+                         / "devel" / "graph_weights.json").read_text())
+    for kind, values in report["weights"].items():
+        assert math.isclose(values["m_lo"], graph.FS_M[kind], rel_tol=1e-5, abs_tol=1e-12)
+        assert math.isclose(values["u_hi"], graph.FS_U[kind], rel_tol=1e-5)
+    assert math.isclose(report["em"]["lambda_within_lower"], graph.FS_LAMBDA, rel_tol=1e-5)
+    assert math.isclose(report["false_positive_rates"]["flagged"]["upper"],
+                        graph.FLAGGED_FP_RATE, rel_tol=1e-5)
+
+
+def test_weight_cap_and_floor(monkeypatch):
+    monkeypatch.setattr(graph, "WEIGHT_CAP_BITS", 8.0)
+
+    assert graph._bits(0.5, 1e-9) == 8.0
+    assert graph._bits(0.01, 0.02) == 0.0  # Never negative from noise.
+    assert graph._bits(0.0, 0.02) == 0.0
+    assert graph._bits(0.4, 0.1) == 2.0
+    assert all(0 <= w <= graph.WEIGHT_CAP_BITS for w in graph.MATCH_WEIGHTS.values())
+
+
+def test_flagged_page_evidence_is_a_mixture(monkeypatch):
+    monkeypatch.setitem(graph.MATCH_WEIGHTS, "name", 6.0)
+    for f, expected in ((0.0, 6.0), (1.0, 0.0), (0.5, math.log2(0.5 * 64 + 0.5))):
+        monkeypatch.setattr(graph, "FLAGGED_FP_RATE", f)
+        assert math.isclose(graph.match_weight("name", low_confidence=True), expected)
+    assert graph.match_weight("name") == 6.0
+
+
+def test_name_clique_does_not_saturate_beyond_one_pair():
+    accounts = [_account(f"S{i}", f"https://s{i}.io/x") for i in range(10)]
+    weight = graph.MATCH_WEIGHTS["name"]
+    clique = [graph.Evidence(a.id, b.id, "name", weight, "")
+              for i, a in enumerate(accounts) for b in accounts[i + 1:]]
+    linked = _account("L", "https://l.io/x")
+    strong = [graph.Evidence(accounts[0].id, linked.id, "name", weight, ""),
+              graph.Evidence(accounts[0].id, linked.id, "via_site", graph.MATCH_WEIGHTS["via_site"], "")]
+
+    scores = graph.score_accounts(accounts + [linked], clique + strong)
+
+    one_pair = round(max(graph.PRIOR_CLAIMED, graph.pair_probability({"name": weight})), 3)
+    assert all(scores[a.id] == one_pair for a in accounts[1:])  # 9 pairs != 9x the evidence.
+    if graph.MATCH_WEIGHTS["via_site"] > 0 and one_pair < graph.P_MAX:
+        assert scores[linked.id] > one_pair  # Two kinds on one pair still rank higher.
+
+
+def test_score_is_monotonic_in_positive_evidence():
+    accounts = [_account(f"S{i}", f"https://s{i}.io/x") for i in range(4)]
+    positive = [k for k, w in graph.MATCH_WEIGHTS.items() if w > 0]
+    evidence, previous = [], graph.score_accounts(accounts[:1], [])[accounts[0].id]
+    for i, kind in enumerate(positive):
+        partner = accounts[1 + i % 3]
+        evidence = evidence + [graph.Evidence(accounts[0].id, partner.id, kind,
+                                              graph.match_weight(kind), "")]
+        score = graph.score_accounts(accounts, evidence)[accounts[0].id]
+        assert score >= previous, kind
+        previous = score
+    assert positive  # The calibration found at least one informative kind.
+
+
+def test_prior_only_without_evidence_and_flagged_sites_lower():
+    normal = _account("A", "https://a.io/x")
+    flagged = _account("B", "https://b.io/x", low=True)
+
+    scores = graph.score_accounts([normal, flagged], [])
+
+    assert scores[normal.id] == round(graph.PRIOR_CLAIMED, 3)
+    assert scores[flagged.id] == round(graph.PRIOR_LOW_CONFIDENCE, 3)
+    assert graph.PRIOR_LOW_CONFIDENCE < graph.PRIOR_CLAIMED
+    for kind in graph.FS_M:
+        assert abs(graph.match_weight(kind, low_confidence=True)) <= abs(graph.MATCH_WEIGHTS[kind])
+
+
+def test_probabilities_are_clipped_and_one_kind_counts_once_per_pair():
+    a, b = _account("A", "https://a.io/x"), _account("B", "https://b.io/x")
+    huge = [graph.Evidence(a.id, b.id, "link", 1000.0, ""), graph.Evidence(b.id, a.id, "link", 1.0, "")]
+    tiny = [graph.Evidence(a.id, b.id, "name", -1000.0, "")]
+
+    assert graph.score_accounts([a, b], huge)[a.id] == graph.P_MAX
+    assert graph.pair_probability({"name": -1000.0}) == graph.P_MIN
+    assert graph.score_accounts([a, b], tiny)[a.id] == round(graph.PRIOR_CLAIMED, 3)
+    [edge] = graph._evidence_edges(huge)
+    assert edge["weight"] == graph.P_MAX and len(edge["evidence"]) == 2
+    one = [graph.Evidence(a.id, b.id, "via_site", 1.0, "")]
+    assert graph.score_accounts([a, b], one * 3) == graph.score_accounts([a, b], one)
+
+
+def test_edge_weight_is_pairwise_fellegi_sunter_posterior():
+    a, b = _account("A", "https://a.io/x"), _account("B", "https://b.io/x")
+    evidence = [graph.Evidence(a.id, b.id, "name", graph.match_weight("name"), "")]
+
+    [edge] = graph._evidence_edges(evidence)
+
+    odds = graph.FS_LAMBDA / (1 - graph.FS_LAMBDA) * 2 ** graph.MATCH_WEIGHTS["name"]
+    assert edge["weight"] == round(min(graph.P_MAX, max(graph.P_MIN, odds / (1 + odds))), 3)
+
+
+def test_zero_weight_evidence_is_not_shown(monkeypatch):
+    monkeypatch.setitem(graph.MATCH_WEIGHTS, "same_site", 0.0)
+    a = _account("Imgur", "https://imgur.com/user/a", ("a",))
+    b = _account("Imgur", "https://imgur.com/user/b", ("b",))
+
+    result = graph.build_graph([a, b], {})
+
+    assert [e.kind for e in graph.find_evidence([a, b], {})] == ["same_site"]  # Still observed.
+    assert [e for e in result["edges"] if e["kind"] == "evidence"] == []
+    assert {n["score"] for n in result["nodes"] if n["type"] == "account"} == {round(graph.PRIOR_CLAIMED, 3)}

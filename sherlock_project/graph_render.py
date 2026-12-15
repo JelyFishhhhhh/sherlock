@@ -46,7 +46,7 @@ a { color: inherit; }
 <body>
 <h1>Alias graph</h1>
 <p class="note">Node size and shade = relation score (darker/larger is stronger;
-dashed ring = low-confidence site). Edge width = evidence weight. Hover for evidence.</p>
+dashed ring = low-confidence site). Edge width = pair match probability. Hover for evidence.</p>
 <svg id="graph" role="img" aria-label="Alias relationship graph"></svg>
 <div id="tip"></div>
 <table><thead><tr><th>Score</th><th>Site</th><th>URL</th><th>Aliases</th><th>Evidence</th></tr></thead>
@@ -60,7 +60,7 @@ const graph = JSON.parse(document.getElementById("data").textContent);
 const css = getComputedStyle(document.documentElement);
 const tone = d3.interpolateRgb(css.getPropertyValue("--low").trim(), css.getPropertyValue("--high").trim());
 const evidenceOf = id => graph.edges.filter(e => e.source === id || e.target === id)
-  .flatMap(e => e.evidence.map(x => `${x.kind} (${x.weight}): ${x.detail}`));
+  .flatMap(e => e.evidence.map(x => `${x.kind} (${x.weight} bits): ${x.detail}`));
 
 const rows = document.getElementById("rows");
 graph.nodes.filter(n => n.type === "account").forEach(n => {
@@ -113,7 +113,7 @@ if (window.d3) {
     .on("mouseleave", hide)
     .on("dblclick", (ev, n) => { if (/^https?:/i.test(n.url || "")) window.open(n.url, "_blank", "noopener"); });
   edge.on("mousemove", (ev, e) => e.evidence.length &&
-      show(ev, e.evidence.map(x => `${x.kind} (${x.weight}): ${x.detail}`).join("\\n")))
+      show(ev, e.evidence.map(x => `${x.kind} (${x.weight} bits): ${x.detail}`).join("\\n")))
     .on("mouseleave", hide);
   sim.on("tick", () => {
     edge.attr("x1", e => e.source.x).attr("y1", e => e.source.y)

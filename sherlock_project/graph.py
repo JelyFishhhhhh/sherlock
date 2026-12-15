@@ -4,17 +4,59 @@ Merges results for several aliases of one person, gathers evidence linking
 the found accounts to each other, and scores how strongly each account
 relates to that person.
 
-Scoring (noisy-OR, always within 0..1):
+Scoring: Fellegi-Sunter record linkage (Fellegi & Sunter 1969, JASA) per PAIR
+of accounts, then a heuristic per account.
 
-    score = 1 - (1 - base) * prod(1 - w) for every evidence item w on the account
+Pair. Each pair has a binary comparison vector gamma, one entry per evidence
+kind k. With m_k = P(gamma_k = 1 | same person) and u_k = P(gamma_k = 1 |
+different people), agreement on k carries w_k = log2(m_k / u_k) bits. Under the
+model's conditional-independence assumption (kinds independent given match
+status) the weights of one pair add:
 
-    base = BASE_CLAIMED, or BASE_LOW_CONFIDENCE for "Possible false positive"
-    w    = the evidence kind weight, multiplied by LOW_CONFIDENCE_FACTOR when it
-           relies on a low-confidence page: for link and via_site, the found
-           account's page doing the linking (a trusted page linking to a flagged
-           account is real proof it exists; the external site in a via_site hop is
-           not a found account and has no confidence flag); for avatar / name /
-           same_site / shared_link, either side.
+    logit P(pair is one person) = logit(FS_LAMBDA) + ln2 * sum of agreeing w_k
+
+Account (heuristic, not part of Fellegi-Sunter): pairs sharing an account are
+not independent (k accounts sharing one display name are k - 1 correlated
+pairs, not k - 1 pieces of evidence), so pair weights are never summed across
+pairs. An account scores max(its prior, the best posterior of any pair
+touching it).
+
+Parameters (devel/calibrate_graph_weights.py, details in
+devel/graph_weights.json; nothing below is hand-tuned):
+- FS_U = one-sided 95% Clopper-Pearson UPPER bound of the agreement rate over
+  sampled pairs of accounts of different people; FS_M = the LOWER bound of the
+  EM-estimated rate among matches (EM with u fixed over pairs of one person's
+  accounts, using the EM expected counts as an effective binomial sample). So
+  w_k = log2(FS_M / FS_U) is a lower confidence bound on the match weight. It
+  is floored at 0 (noise never makes evidence count against a pair) and capped
+  at WEIGHT_CAP_BITS: kinds never seen across different people get their u
+  from the sample size alone, and common display names collide more often
+  than a pooled u says (Splink-style term-frequency adjustment would be the
+  principled upgrade).
+- The weights are calibrated on one population: ordinary GitHub users (random
+  user ids, <= 500 followers), some with a second alias taken from their
+  profile's twitter_username. Other populations (public figures, shared
+  generic usernames) may behave differently.
+- gamma_k = 0 adds nothing: most absences mean "not observable" (page not
+  fetchable, no avatar, no website field), and the calibrated disagreement
+  weights are small next to the agreement weights.
+- PRIOR_CLAIMED = sqrt(FS_LAMBDA), FS_LAMBDA being the lower bound of the
+  within-username match proportion. Heuristic: if a fraction q of a username's
+  hits belong to one dominant person, a random pair of them matches with
+  probability q^2 = lambda.
+- "Possible false positive" sites: f = FLAGGED_FP_RATE is the upper bound of
+  P(CLAIMED | no account), measured with random control usernames (effective
+  sample size = number of flagged sites, as checks cluster by site). Their
+  prior PRIOR_CLAIMED * (1 - f) is a heuristic approximation of P(real |
+  flagged hit). Evidence relying on such a page is a mixture (the page is real
+  with probability 1 - f), so its likelihood ratio is (1 - f) * 2^w_k + f. It
+  relies on the low-confidence page doing the linking for link and via_site (a
+  trusted page linking to a flagged account is real proof it exists; the
+  external site in a via_site hop is not a found account), and on either side
+  for avatar / name / same_site / shared_link.
+- Several items of one kind on one pair count once (gamma is binary), with the
+  strongest weight. Evidence weighing 0 bits is dropped from the graph.
+  Probabilities are clipped to [P_MIN, P_MAX].
 
 Evidence kinds: link (page links to another found account), via_site (page links
 to an external site, e.g. a personal homepage, which links to another found
@@ -27,33 +69,81 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import re
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from typing import Optional
 from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 
 from sherlock_project.graph_fetch import (  # noqa: F401  (re-exported for callers/tests)
-    DEADLINE_FACTOR, MAX_IMAGE_BYTES, MAX_PAGE_BYTES, _allowed_url, _get, is_public_host,
+    DEADLINE_FACTOR,
+    MAX_IMAGE_BYTES,
+    MAX_PAGE_BYTES,
+    _allowed_url,
+    _get,
+    is_public_host,
 )
 from sherlock_project.graph_render import write_outputs
 from sherlock_project.result import QueryStatus
 
 LOGGER = logging.getLogger(__name__)
 
-# --- Tunable weights -------------------------------------------------------
-BASE_CLAIMED = 0.2           # Prior for a normal CLAIMED hit.
-BASE_LOW_CONFIDENCE = 0.05   # Prior for a "Possible false positive" hit.
-WEIGHT_LINK = 0.6            # Profile page links to another found account.
-WEIGHT_AVATAR = 0.45         # Identical avatar image bytes.
-WEIGHT_NAME = 0.3            # Same display name.
-WEIGHT_SAME_SITE = 0.15      # Same site claimed by more than one alias.
-WEIGHT_VIA_SITE = 0.5        # Page -> external site -> another found account.
-WEIGHT_SHARED_LINK = 0.4     # Two pages link the same alias-bearing external URL.
-LOW_CONFIDENCE_FACTOR = 0.5  # Evidence multiplier involving low-confidence pages.
+# --- Fellegi-Sunter parameters ---------------------------------------------
+# m / u per evidence kind: link (page links to another found account), via_site
+# (page -> external site -> found account), shared_link (two pages link the same
+# alias-bearing URL), avatar (identical image bytes), name (same display name),
+# same_site (one site claimed by two aliases).
+# BEGIN CALIBRATED CONSTANTS
+# Generated by devel/calibrate_graph_weights.py on 2026-12-15: one-sided 95%
+# Clopper-Pearson bounds (FS_M lower, FS_U upper, FS_LAMBDA lower,
+# FLAGGED_FP_RATE upper). Inputs and sample sizes: devel/graph_weights.json.
+FS_M = {
+    "link": 0.0316503,
+    "via_site": 0.0258109,
+    "shared_link": 0.0315945,
+    "avatar": 0.0033285,
+    "name": 0.377716,
+    "same_site": 3.11151e-61,
+}
+FS_U = {
+    "link": 0.000172286,
+    "via_site": 0.000127067,
+    "shared_link": 4.90947e-05,
+    "avatar": 0.000103176,
+    "name": 4.90947e-05,
+    "same_site": 0.0274612,
+}
+FS_LAMBDA = 0.103044
+FLAGGED_FP_RATE = 1
+# END CALIBRATED CONSTANTS
+P_MIN, P_MAX = 0.001, 0.999
+WEIGHT_CAP_BITS = 8.0  # Upper limit per kind; see the module docstring.
+
+
+def _clip(p: float) -> float:
+    return min(P_MAX, max(P_MIN, p))
+
+
+def _logit(p: float) -> float:
+    p = _clip(p)
+    return math.log(p / (1 - p))
+
+
+def _sigmoid(x: float) -> float:
+    return 1 / (1 + math.exp(-x)) if x >= 0 else math.exp(x) / (1 + math.exp(x))
+
+
+def _bits(m: float, u: float) -> float:
+    """log2(m / u) floored at 0 and capped at WEIGHT_CAP_BITS."""
+    return min(WEIGHT_CAP_BITS, max(0.0, math.log2(m / u))) if m > 0 else 0.0
+
+
+MATCH_WEIGHTS = {kind: _bits(FS_M[kind], FS_U[kind]) for kind in FS_M}  # Bits.
+PRIOR_CLAIMED = _clip(math.sqrt(FS_LAMBDA))
+PRIOR_LOW_CONFIDENCE = _clip(PRIOR_CLAIMED * (1 - FLAGGED_FP_RATE))
 
 # Domains that serve the same profiles; data.json uses one, pages may link another.
 DOMAIN_GROUPS = (
@@ -110,8 +200,8 @@ class Profile:
     """Signals extracted from a fetched profile page."""
     text: str = ""
     names: frozenset[str] = frozenset()
-    image_url: Optional[str] = None
-    avatar_hash: Optional[str] = None
+    image_url: str | None = None
+    avatar_hash: str | None = None
     links: tuple[str, ...] = ()  # Off-site http(s) links containing an alias or rel=me.
 
 
@@ -120,7 +210,7 @@ class Evidence:
     source: str
     target: str
     kind: str
-    weight: float
+    weight: float  # Fellegi-Sunter match weight in bits (see match_weight).
     detail: str
 
 
@@ -250,7 +340,7 @@ def _has_alias(url: str, aliases: frozenset[str]) -> bool:
     return any(len(alias) >= MIN_ALIAS_URL_MATCH and alias in tokens for alias in aliases)
 
 
-def _resolve(base_url: str, href: str) -> Optional[str]:
+def _resolve(base_url: str, href: str) -> str | None:
     """Absolute http(s) URL without fragment, or None (malformed hrefs raise ValueError)."""
     try:
         url = urldefrag(urljoin(base_url, href))[0]
@@ -294,8 +384,8 @@ def _parse_html(html: str) -> _PageParser:
     parser = _PageParser()
     try:
         parser.feed(html)
-    except Exception:
-        pass  # Malformed HTML: keep whatever was parsed so far.
+    except Exception:  # Hostile HTML must not abort the run.
+        LOGGER.debug("HTML parse stopped early", exc_info=True)  # Keep what was parsed.
     return parser
 
 
@@ -321,7 +411,7 @@ def _all_aliases(accounts: list[Account]) -> frozenset[str]:
     return frozenset(alias.lower() for a in accounts for alias in a.aliases)
 
 
-def _fetch_profile(account: Account, timeout: int, proxy: Optional[str],
+def _fetch_profile(account: Account, timeout: int, proxy: str | None,
                    aliases: frozenset[str]) -> Profile:
     page = _get(account.url, timeout, proxy, MAX_PAGE_BYTES)
     if page is None:
@@ -336,7 +426,7 @@ def _fetch_profile(account: Account, timeout: int, proxy: Optional[str],
                    avatar_hash=hashlib.sha256(image).hexdigest(), links=profile.links)
 
 
-def fetch_profile(account: Account, timeout: int, proxy: Optional[str] = None,
+def fetch_profile(account: Account, timeout: int, proxy: str | None = None,
                   aliases: frozenset[str] = frozenset()) -> Profile:
     """Fetch a profile page (and its avatar). Returns an empty Profile on failure."""
     try:
@@ -347,7 +437,7 @@ def fetch_profile(account: Account, timeout: int, proxy: Optional[str] = None,
 
 
 def fetch_profiles(accounts: list[Account], timeout: int,
-                   proxy: Optional[str] = None) -> dict[str, Profile]:
+                   proxy: str | None = None) -> dict[str, Profile]:
     aliases = _all_aliases(accounts)
     with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
         profiles = pool.map(lambda a: fetch_profile(a, timeout, proxy, aliases), accounts)
@@ -383,7 +473,7 @@ def _same_host_scripts(html: str, base_url: str) -> list[str]:
     return urls[:MAX_SCRIPTS_PER_SITE]
 
 
-def _fetch_external(url: str, timeout: int, proxy: Optional[str]) -> str:
+def _fetch_external(url: str, timeout: int, proxy: str | None) -> str:
     """Page text plus its same-host scripts, under one wall-clock budget."""
     # ponytail: scripts resolve against the requested URL, not a post-redirect one.
     deadline = time.monotonic() + timeout * EXTERNAL_BUDGET_FACTOR
@@ -403,7 +493,7 @@ def _fetch_external(url: str, timeout: int, proxy: Optional[str]) -> str:
 
 
 def fetch_external_pages(accounts: list[Account], profiles: dict[str, Profile], timeout: int,
-                         proxy: Optional[str] = None) -> dict[str, str]:
+                         proxy: str | None = None) -> dict[str, str]:
     """Fetch each one-hop external page once via _get; returns {url: page text}."""
     targets = _external_targets(accounts, profiles)
 
@@ -425,12 +515,14 @@ def _domain(url: str) -> str:
     return re.sub(r"^www\.", "", urlsplit(url).hostname or "")
 
 
-def page_mentions(text: str, target: Account) -> Optional[str]:
+def page_mentions(text: str, target: Account) -> str | None:
     """Return the matched snippet if page text links to the target account."""
     # Page text is lowercased, so match lowercased; the left boundary stops
     # "notgithub.com/bob" or "gist.github.com/bob" from matching github.com/bob.
     left = r"(?<![\w.-])(?:www\.)?"
     domain = _domain(target.url)
+    if not any(d in text for d in _equivalent_domains(domain)):
+        return None  # Every pattern below contains a domain literally; skip the regexes.
     domains = "(?:" + "|".join(re.escape(d) for d in _equivalent_domains(domain)) + ")"
     path = normalize_url(target.url).partition("/")[2]
     exact = domains + (re.escape("/" + path) if path else "")
@@ -457,8 +549,16 @@ def _equivalent_domains(domain: str) -> tuple[str, ...]:
     return (domain,)
 
 
-def _factor(*accounts: Account) -> float:
-    return LOW_CONFIDENCE_FACTOR if any(a.low_confidence for a in accounts) else 1.0
+def match_weight(kind: str, low_confidence: bool = False) -> float:
+    """Fellegi-Sunter agreement weight in bits, discounted for flagged pages."""
+    ratio = 2.0 ** MATCH_WEIGHTS[kind]
+    if low_confidence:  # The page is a site artefact with probability f.
+        ratio = (1 - FLAGGED_FP_RATE) * ratio + FLAGGED_FP_RATE
+    return math.log2(ratio)
+
+
+def _weight(kind: str, *relied_on: Account) -> float:
+    return match_weight(kind, any(a.low_confidence for a in relied_on))
 
 
 def _link_evidence(a: Account, b: Account, profiles: dict[str, Profile]) -> list[Evidence]:
@@ -466,7 +566,7 @@ def _link_evidence(a: Account, b: Account, profiles: dict[str, Profile]) -> list
     for src, dst in ((a, b), (b, a)):
         snippet = page_mentions(profiles.get(src.id, Profile()).text, dst)
         if snippet:
-            found.append(Evidence(src.id, dst.id, "link", WEIGHT_LINK * _factor(src),
+            found.append(Evidence(src.id, dst.id, "link", _weight("link", src),
                                   f"{src.site} page links to {snippet}"))
     return found
 
@@ -476,7 +576,7 @@ def _avatar_evidence(a: Account, b: Account, pa: Profile, pb: Profile) -> list[E
         return []
     if a.site == b.site and pa.image_url == pb.image_url:
         return []  # Same site-wide og:image, not a personal avatar.
-    return [Evidence(a.id, b.id, "avatar", WEIGHT_AVATAR * _factor(a, b),
+    return [Evidence(a.id, b.id, "avatar", _weight("avatar", a, b),
                      f"identical avatar sha256 {pa.avatar_hash[:12]}")]
 
 
@@ -491,14 +591,14 @@ def _name_evidence(a: Account, b: Account, pa: Profile, pb: Profile,
     )
     if not shared:
         return []
-    return [Evidence(a.id, b.id, "name", WEIGHT_NAME * _factor(a, b),
+    return [Evidence(a.id, b.id, "name", _weight("name", a, b),
                      f"same display name '{shared[0]}'")]
 
 
 def _same_site_evidence(a: Account, b: Account) -> list[Evidence]:
     if a.site != b.site or set(a.aliases) == set(b.aliases):
         return []
-    return [Evidence(a.id, b.id, "same_site", WEIGHT_SAME_SITE * _factor(a, b),
+    return [Evidence(a.id, b.id, "same_site", _weight("same_site", a, b),
                      f"{a.site} claimed by aliases {', '.join(a.aliases + b.aliases)}")]
 
 
@@ -515,7 +615,7 @@ def _shared_link_evidence(a: Account, b: Account, links: dict[str, tuple[str, ..
                      if _has_alias(url, aliases)} & normalized_b)
     if not shared:
         return []
-    return [Evidence(a.id, b.id, "shared_link", WEIGHT_SHARED_LINK * _factor(a, b),
+    return [Evidence(a.id, b.id, "shared_link", _weight("shared_link", a, b),
                      f"both pages link to {_short(shared[0])}")]
 
 
@@ -530,7 +630,7 @@ def _via_site_evidence(accounts: list[Account], links: dict[str, tuple[str, ...]
                 for url in linked_urls}
     best: dict[frozenset[str], Evidence] = {}
     for src in accounts:
-        weight = WEIGHT_VIA_SITE * _factor(src)
+        weight = _weight("via_site", src)
         for url in links.get(src.id, ()):
             for dst, snippet in mentions.get(url, ()):
                 pair = frozenset((src.id, dst.id))
@@ -545,7 +645,7 @@ def _via_site_evidence(accounts: list[Account], links: dict[str, tuple[str, ...]
 
 
 def find_evidence(accounts: list[Account], profiles: dict[str, Profile],
-                  external_pages: Optional[dict[str, str]] = None) -> list[Evidence]:
+                  external_pages: dict[str, str] | None = None) -> list[Evidence]:
     aliases = frozenset(normalize_name(alias) for a in accounts for alias in a.aliases)
     raw_aliases = _all_aliases(accounts)
     links = {a.id: outbound_links(a, profiles.get(a.id, Profile()), accounts) for a in accounts}
@@ -564,41 +664,53 @@ def find_evidence(accounts: list[Account], profiles: dict[str, Profile],
 
 # --- Scoring and graph ------------------------------------------------------
 
+def _pair_kinds(evidence: list[Evidence]) -> dict[tuple[str, str], dict[str, float]]:
+    """{(source, target): {kind: weight}}; gamma is binary, so the strongest item per kind."""
+    pairs: dict[tuple[str, str], dict[str, float]] = {}
+    for item in evidence:
+        key = tuple(sorted((item.source, item.target)))
+        kinds = pairs.get(key, {})
+        pairs[key] = {**kinds, item.kind: max(kinds.get(item.kind, -math.inf), item.weight)}
+    return pairs
+
+
+def pair_probability(kinds: dict[str, float]) -> float:
+    """Fellegi-Sunter posterior that a pair with these agreeing kinds is one person."""
+    return _clip(_sigmoid(_logit(FS_LAMBDA) + math.log(2) * sum(kinds.values())))
+
+
 def score_accounts(accounts: list[Account], evidence: list[Evidence]) -> dict[str, float]:
-    """Noisy-OR of the account's base prior and every evidence item touching it."""
-    scores = {}
-    for account in accounts:
-        miss = 1 - (BASE_LOW_CONFIDENCE if account.low_confidence else BASE_CLAIMED)
-        for item in evidence:
-            if account.id in (item.source, item.target):
-                miss *= 1 - item.weight
-        scores[account.id] = round(1 - miss, 3)
-    return scores
+    """max(prior, best pair posterior touching the account); see the module docstring."""
+    best: dict[str, float] = {}
+    for pair, kinds in _pair_kinds(evidence).items():
+        probability = pair_probability(kinds)
+        for node_id in pair:
+            best[node_id] = max(best.get(node_id, 0.0), probability)
+    return {
+        a.id: round(_clip(max(PRIOR_LOW_CONFIDENCE if a.low_confidence else PRIOR_CLAIMED,
+                              best.get(a.id, 0.0))), 3)
+        for a in accounts
+    }
 
 
 def _evidence_edges(evidence: list[Evidence]) -> list[dict]:
-    pairs: dict[tuple[str, str], list[Evidence]] = {}
+    items: dict[tuple[str, str], list[Evidence]] = {}
     for item in evidence:
         key = tuple(sorted((item.source, item.target)))
-        pairs[key] = pairs.get(key, []) + [item]
-    edges = []
-    for (source, target), items in pairs.items():
-        miss = 1.0
-        for item in items:
-            miss *= 1 - item.weight
-        edges.append({
-            "source": source, "target": target, "kind": "evidence",
-            "weight": round(1 - miss, 3),
-            "evidence": [{"kind": e.kind, "weight": round(e.weight, 3), "detail": e.detail}
-                         for e in items],
-        })
-    return edges
+        items[key] = items.get(key, []) + [item]
+    return [{
+        "source": source, "target": target, "kind": "evidence",
+        "weight": round(pair_probability(kinds), 3),
+        "evidence": [{"kind": e.kind, "weight": round(e.weight, 2), "detail": e.detail}
+                     for e in items[(source, target)]],
+    } for (source, target), kinds in _pair_kinds(evidence).items()]
 
 
 def build_graph(accounts: list[Account], profiles: dict[str, Profile],
-                external_pages: Optional[dict[str, str]] = None) -> dict:
+                external_pages: dict[str, str] | None = None) -> dict:
     """Build the JSON-serialisable graph: nodes, edges, scores and weights."""
-    evidence = find_evidence(accounts, profiles, external_pages)
+    # 0-bit items (uninformative kinds, fully discounted flagged pages) are not evidence.
+    evidence = [e for e in find_evidence(accounts, profiles, external_pages) if e.weight > 0]
     scores = score_accounts(accounts, evidence)
     aliases = sorted({alias for a in accounts for alias in a.aliases})
     alias_nodes = [{"id": f"alias:{alias}", "type": "alias", "label": alias} for alias in aliases]
@@ -616,11 +728,11 @@ def build_graph(accounts: list[Account], profiles: dict[str, Profile],
         "nodes": alias_nodes + sorted(account_nodes, key=lambda n: -n["score"]),
         "edges": alias_edges + _evidence_edges(evidence),
         "weights": {
-            "BASE_CLAIMED": BASE_CLAIMED, "BASE_LOW_CONFIDENCE": BASE_LOW_CONFIDENCE,
-            "WEIGHT_LINK": WEIGHT_LINK, "WEIGHT_AVATAR": WEIGHT_AVATAR,
-            "WEIGHT_NAME": WEIGHT_NAME, "WEIGHT_SAME_SITE": WEIGHT_SAME_SITE,
-            "WEIGHT_VIA_SITE": WEIGHT_VIA_SITE, "WEIGHT_SHARED_LINK": WEIGHT_SHARED_LINK,
-            "LOW_CONFIDENCE_FACTOR": LOW_CONFIDENCE_FACTOR,
+            "model": "fellegi-sunter", "unit": "bits",
+            "FS_M": FS_M, "FS_U": FS_U, "FS_LAMBDA": FS_LAMBDA,
+            "FLAGGED_FP_RATE": FLAGGED_FP_RATE, "MATCH_WEIGHTS": MATCH_WEIGHTS,
+            "PRIOR_CLAIMED": PRIOR_CLAIMED, "PRIOR_LOW_CONFIDENCE": PRIOR_LOW_CONFIDENCE,
+            "WEIGHT_CAP_BITS": WEIGHT_CAP_BITS,
         },
     }
 
@@ -641,7 +753,7 @@ def format_ranking(graph: dict, limit: int = TOP_RANKED) -> str:
 
 
 def write_graph_report(results_by_alias: dict[str, dict], html_path: str,
-                       timeout: int = 60, proxy: Optional[str] = None) -> dict:
+                       timeout: int = 60, proxy: str | None = None) -> dict:
     """Fetch evidence, write OUTPUT.html + OUTPUT.json, print the ranking."""
     accounts = collect_accounts(results_by_alias)
     profiles = fetch_profiles(accounts, timeout, proxy)
