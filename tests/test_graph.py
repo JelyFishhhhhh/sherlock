@@ -1,7 +1,7 @@
 """Offline tests for the alias graph (no network)."""
 import json
 
-from sherlock_project import graph
+from sherlock_project import graph, graph_fetch
 from sherlock_project.graph import Account, Profile
 from sherlock_project.graph_render import render_html, write_outputs
 from sherlock_project.result import QueryResult, QueryStatus
@@ -59,8 +59,8 @@ def test_page_mentions_matches_href_and_json_escaped_bio():
 
     assert graph.page_mentions(text, reddit) == "reddit.com/user/jelyfishhhhhh"
     assert graph.page_mentions(text, other) is None
-    # Different domain in data.json than in the page: no false match.
-    assert graph.page_mentions(text, twitter) is None
+    # data.json uses x.com, the page links twitter.com: equivalent domains match.
+    assert graph.page_mentions(text, twitter) == "twitter.com/jelyf1shhhhhh"
 
 
 def test_find_evidence_signals():
@@ -201,7 +201,7 @@ def test_get_refuses_redirect_to_internal_host(monkeypatch):
 
     server, hits = _serve(body)
     # Pretend "localhost" is a public site; 127.0.0.1 stays internal.
-    monkeypatch.setattr(graph, "is_public_host", lambda host: host == "localhost")
+    monkeypatch.setattr(graph_fetch, "is_public_host", lambda host: host == "localhost")
 
     assert graph._get(f"http://localhost:{server.server_port}/redir", 2, None, 1000) is None
     assert hits == ["/redir"]
@@ -223,9 +223,301 @@ def test_get_aborts_slow_responses_at_deadline(monkeypatch):
             pass
 
     server, _ = _serve(body)
-    monkeypatch.setattr(graph, "is_public_host", lambda host: True)
+    monkeypatch.setattr(graph_fetch, "is_public_host", lambda host: True)
 
     started = time.monotonic()
     assert graph._get(f"http://127.0.0.1:{server.server_port}/", 1, None, 1000) is None
     assert time.monotonic() - started < 4  # timeout 1s * DEADLINE_FACTOR, not 6s of trickle
+    server.shutdown()
+
+
+def test_page_mentions_equivalent_domains_keep_boundaries():
+    tw = _account("Twitter", "https://x.com/bob", ("bob",))
+    rd = _account("Reddit", "https://www.reddit.com/user/bob", ("bob",))
+    md = _account("Medium", "https://medium.com/@bob", ("bob",))
+
+    assert graph.page_mentions("https://mobile.twitter.com/bob", tw) == "mobile.twitter.com/bob"
+    assert graph.page_mentions("old.reddit.com/u/bob", rd) == "old.reddit.com/u/bob"
+    assert graph.page_mentions("https://bob.medium.com/", md) == "bob.medium.com"
+    for text in ("nottwitter.com/bob", "api.twitter.com/bob", "twitter.com/bobby",
+                 "evilx.com/bob", "notbob.medium.com", "bob.medium.com.evil.io"):
+        assert graph.page_mentions(text, tw if "medium" not in text else md) is None, text
+
+
+PERSONAL_SITE = "https://jelyf1shhhhhh.w1nter.cc/"
+GH_ONEHOP_HTML = f"""<html><head><title>JelyFishhhhhh</title></head><body>
+<a href="/features">features</a>
+<a href="https://docs.github.com/JelyF1shhhhhh">same site</a>
+<a rel="nofollow me" href="{PERSONAL_SITE}">blog</a>
+<a href="https://x.com/JelyF1shhhhhh">found account</a>
+<a href="https://ads.example/promo">unrelated</a>
+</body></html>"""
+
+
+def _onehop_accounts():
+    gh = _account("GitHub", "https://github.com/JelyFishhhhhh", ("JelyFishhhhhh",))
+    tw = _account("Twitter", "https://x.com/JelyF1shhhhhh", ("JelyF1shhhhhh",))
+    im = _account("Imgur", "https://imgur.com/user/JelyF1shhhhhh", ("JelyF1shhhhhh",))
+    return gh, tw, im
+
+
+def test_outbound_links_skip_same_site_found_accounts_and_unrelated():
+    gh, tw, im = _onehop_accounts()
+    aliases = frozenset({"jelyfishhhhhh", "jelyf1shhhhhh"})
+
+    profile = graph.parse_profile(GH_ONEHOP_HTML, gh.url, aliases)
+
+    assert graph.outbound_links(gh, profile, [gh, tw, im]) == (PERSONAL_SITE,)
+
+
+def test_shared_link_between_accounts_linking_same_personal_site():
+    gh, tw, im = _onehop_accounts()
+    profiles = {gh.id: Profile(links=(PERSONAL_SITE,)),
+                im.id: Profile(links=("https://JelyF1shhhhhh.w1nter.cc",))}
+
+    evidence = [e for e in graph.find_evidence([gh, tw, im], profiles) if e.kind == "shared_link"]
+
+    assert [(e.source, e.target, e.weight) for e in evidence] == [
+        (gh.id, im.id, graph.WEIGHT_SHARED_LINK)]
+
+
+def test_shared_link_needs_alias_in_url():
+    gh, tw, im = _onehop_accounts()
+    rel_me_only = "https://example.org/"
+    profiles = {gh.id: Profile(links=(rel_me_only,)), im.id: Profile(links=(rel_me_only,))}
+
+    assert not [e for e in graph.find_evidence([gh, tw, im], profiles) if e.kind == "shared_link"]
+
+
+def test_via_site_through_monkeypatched_get(monkeypatch):
+    gh, tw, im = _onehop_accounts()
+    flaky = _account("Flaky", "https://flaky.io/JelyF1shhhhhh", ("JelyF1shhhhhh",), low=True)
+    calls = []
+
+    def fake_get(url, timeout, proxy, limit, deadline=None):
+        calls.append((url, limit))
+        return b'<a href="https://twitter.com/JelyF1shhhhhh">me</a>'
+
+    monkeypatch.setattr(graph, "_get", fake_get)
+    profiles = {gh.id: Profile(links=(PERSONAL_SITE,)), flaky.id: Profile(links=(PERSONAL_SITE,))}
+
+    pages = graph.fetch_external_pages([gh, tw, im, flaky], profiles, timeout=5)
+    via = {(e.source, e.target): e for e in graph.find_evidence([gh, tw, im, flaky], profiles, pages)
+           if e.kind == "via_site"}
+
+    assert calls == [(PERSONAL_SITE, graph.MAX_PAGE_BYTES)]  # Fetched once, via _get.
+    assert via[(gh.id, tw.id)].weight == graph.WEIGHT_VIA_SITE
+    assert "jelyf1shhhhhh.w1nter.cc" in via[(gh.id, tw.id)].detail
+    # A low-confidence page doing the linking is down-weighted.
+    assert via[(flaky.id, tw.id)].weight == graph.WEIGHT_VIA_SITE * graph.LOW_CONFIDENCE_FACTOR
+    assert graph.score_accounts([gh], list(via.values()))[gh.id] > graph.BASE_CLAIMED
+
+
+def test_one_hop_caps_are_honored(monkeypatch):
+    calls = []
+    monkeypatch.setattr(graph, "_get", lambda url, *a, **kw: calls.append(url) or None)
+    monkeypatch.setattr(graph, "MAX_EXTERNAL_FETCHES", 7)
+    accounts = [_account(f"S{i}", f"https://s{i}.io/bobalias", ("bobalias",)) for i in range(5)]
+    profiles = {a.id: Profile(links=tuple(f"https://ext{i}-{j}.io/bobalias" for j in range(9)))
+                for i, a in enumerate(accounts)}
+
+    assert len(graph.outbound_links(accounts[0], profiles[accounts[0].id], accounts)) \
+        == graph.MAX_OUTBOUND_PER_PAGE
+    assert graph.fetch_external_pages(accounts, profiles, timeout=5) == {}
+    assert len(calls) == len(set(calls)) == 7
+
+
+def test_link_candidates_are_capped_and_http_only():
+    hrefs = "".join(f'<a href="https://e{i}.io/bobalias">x</a>' for i in range(200))
+    html = hrefs + '<a href="javascript:bobalias()">x</a><a href="ftp://f.io/bobalias">x</a>'
+
+    links = graph.parse_profile(html, "https://site.io/bobalias", frozenset({"bobalias"})).links
+
+    assert len(links) == graph.MAX_LINK_CANDIDATES
+    assert all(link.startswith("https://") for link in links)
+
+
+def test_via_site_reads_same_host_scripts_of_spa_shell(monkeypatch):
+    gh, tw, im = _onehop_accounts()
+    hm = _account("HackMD", "https://hackmd.io/@JelyFishhhhhh", ("JelyFishhhhhh",))
+    shell = (b'<div id="root"></div><script src="https://cdn.example/lib.js"></script>'
+             b'<script type="module" src="/assets/a.js"></script>'
+             b'<script src="/assets/b.js"></script><script src="/assets/c.js"></script>')
+    bodies = {PERSONAL_SITE: shell,
+              PERSONAL_SITE + "assets/a.js": b'href:"https://hackmd.io/@JelyFishhhhhh"'}
+    calls = []
+
+    def fake_get(url, timeout, proxy, limit, deadline=None):
+        calls.append(url)
+        return bodies.get(url)
+
+    monkeypatch.setattr(graph, "_get", fake_get)
+    profiles = {gh.id: Profile(links=(PERSONAL_SITE,))}
+
+    pages = graph.fetch_external_pages([gh, tw, hm], profiles, timeout=5)
+    kinds = {(e.kind, e.source, e.target) for e in graph.find_evidence([gh, tw, hm], profiles, pages)}
+
+    assert ("via_site", gh.id, hm.id) in kinds
+    # Off-host scripts are never fetched; same-host scripts are capped.
+    assert calls == [PERSONAL_SITE, PERSONAL_SITE + "assets/a.js"]
+    assert graph.MAX_SCRIPTS_PER_SITE == 1
+
+
+# --- Review fixes -----------------------------------------------------------
+
+def test_allowed_url_rejects_parser_differentials(monkeypatch):
+    monkeypatch.setattr(graph_fetch, "is_public_host", lambda host: host == "example.com")
+
+    assert graph._allowed_url("https://example.com/x", None) is True
+    for url in ("http://127.0.0.1:80\\@example.com/x", "http://example.com\\@127.0.0.1/",
+                "http://exa mple.com/", "http://example.com/\x00", "http://ex\tample.com/"):
+        assert graph._allowed_url(url, None) is False, url
+
+
+def test_allowed_url_proxy_rejects_non_canonical_ipv4_and_localhost():
+    proxy = "socks5://127.0.0.1:9050"
+    for url in ("http://127.1/", "http://0x7f.1/", "http://2130706433/", "http://0177.0.0.1/",
+                "http://localhost./", "http://a.localhost/", "http://[::1]/"):
+        assert graph._allowed_url(url, proxy) is False, url
+    for url in ("https://8.8.8.8/", "https://cafe.de/", "https://1password.com/"):
+        assert graph._allowed_url(url, proxy) is True, url
+
+
+def test_backslash_url_never_reaches_internal_server_via_one_hop(monkeypatch):
+    def body(handler):
+        handler.send_response(200)
+        handler.end_headers()
+        handler.wfile.write(b"secret")
+
+    server, hits = _serve(body)
+    # Only DNS is faked: example.com is "public"; 127.0.0.1 keeps the real check.
+    monkeypatch.setattr(graph_fetch, "is_public_host", lambda host: host == "example.com")
+    hostile = f"http://127.0.0.1:{server.server_port}\\@example.com/bobalias"
+    gh = _account("GitHub", "https://github.com/bobalias", ("bobalias",))
+
+    pages = graph.fetch_external_pages([gh], {gh.id: Profile(links=(hostile,))}, timeout=2)
+
+    assert graph._external_targets([gh], {gh.id: Profile(links=(hostile,))}) == [hostile]
+    assert pages == {}
+    assert hits == []
+    server.shutdown()
+
+
+def test_malformed_urls_do_not_abort_fetch_profiles(monkeypatch):
+    page = (b'<meta property="og:image" content="http://[x"><a rel="me" href="http://[::1">a</a>'
+            b'<a href="//[x">b</a><a href="https://a.b]/x">c</a><script src="http://[y"></script>'
+            b'<a rel="me" href="https://ok.example/">ok</a>')
+    monkeypatch.setattr(graph, "_get", lambda *a, **kw: page)
+    acct = _account("Site", "https://site.io/bobalias", ("bobalias",))
+
+    [profile] = graph.fetch_profiles([acct], timeout=1).values()
+
+    assert profile.image_url is None
+    assert profile.links == ("https://ok.example/",)
+    assert graph._same_host_scripts(page.decode(), "https://site.io/") == []
+
+
+def test_fetch_profile_swallows_unexpected_errors(monkeypatch):
+    def boom(*a, **kw):
+        raise RuntimeError("hostile")
+
+    monkeypatch.setattr(graph, "_get", boom)
+    acct = _account("Site", "https://site.io/x")
+
+    assert graph.fetch_profiles([acct], timeout=1) == {acct.id: Profile()}
+    assert graph.fetch_external_pages([acct], {acct.id: Profile(links=("https://e.io/",))}, 1) == {}
+
+
+def test_via_site_collapses_to_one_item_per_pair():
+    gh, tw, im = _onehop_accounts()
+    sites = tuple(f"https://site{i}.example/" for i in range(5))
+    pages = {url: "twitter.com/jelyf1shhhhhh" for url in sites}
+    profiles = {gh.id: Profile(links=sites)}
+
+    via = [e for e in graph.find_evidence([gh, tw, im], profiles, pages) if e.kind == "via_site"]
+
+    assert [(e.source, e.target, e.weight) for e in via] == [(gh.id, tw.id, graph.WEIGHT_VIA_SITE)]
+    assert graph.score_accounts([gh], via)[gh.id] < 0.7
+
+
+def test_via_site_skipped_when_direct_link_exists():
+    gh, tw, im = _onehop_accounts()
+    profiles = {gh.id: Profile(text="x.com/jelyf1shhhhhh", links=(PERSONAL_SITE,))}
+    pages = {PERSONAL_SITE: "twitter.com/jelyf1shhhhhh"}
+
+    kinds = [e.kind for e in graph.find_evidence([gh, tw, im], profiles, pages)
+             if {e.source, e.target} == {gh.id, tw.id}]
+
+    assert kinds == ["link"]
+
+
+def test_shared_link_is_one_item_per_pair():
+    gh, tw, im = _onehop_accounts()
+    links = ("https://jelyf1shhhhhh.w1nter.cc/", "https://blog.example/jelyf1shhhhhh")
+    profiles = {gh.id: Profile(links=links), im.id: Profile(links=links)}
+
+    shared = [e for e in graph.find_evidence([gh, tw, im], profiles) if e.kind == "shared_link"]
+
+    assert len(shared) == 1
+
+
+def test_has_alias_matches_whole_label_or_segment_only():
+    aliases = frozenset({"john", "bob1"})
+
+    for url in ("https://john.example.com/", "https://e.io/@John", "https://e.io/u/john/",
+                "https://e.io/%40john"):
+        assert graph._has_alias(url, aliases), url
+    for url in ("https://johnson.com/", "https://e.io/?r=bob1", "https://e.io/johnny",
+                "https://e.io/#bob1", "https://e.io/x-john"):
+        assert not graph._has_alias(url, aliases), url
+
+
+def test_shared_link_requires_whole_token_alias():
+    gh, tw, im = _onehop_accounts()
+    substring = ("https://myjelyf1shhhhhhfans.example/",)
+    profiles = {gh.id: Profile(links=substring), im.id: Profile(links=substring)}
+
+    assert not [e for e in graph.find_evidence([gh, tw, im], profiles) if e.kind == "shared_link"]
+
+
+def test_external_text_truncates_shell_and_script_separately(monkeypatch):
+    shell = '<script src="/a.js"></script>' + "x" * (graph.MAX_TEXT_CHARS + 10)
+    bodies = {"https://s.example/": shell.encode(),
+              "https://s.example/a.js": b"twitter.com/jelyf1shhhhhh"}
+    monkeypatch.setattr(graph, "_get", lambda url, *a, **kw: bodies.get(url))
+
+    text = graph._fetch_external("https://s.example/", 5, None)
+
+    assert "twitter.com/jelyf1shhhhhh" in text
+
+
+def test_evidence_detail_caps_long_urls():
+    gh, tw, im = _onehop_accounts()
+    long_url = "https://jelyf1shhhhhh.example/" + "a" * 500
+    pages = {long_url: "twitter.com/jelyf1shhhhhh"}
+
+    [via] = [e for e in graph.find_evidence([gh, tw, im], {gh.id: Profile(links=(long_url,))}, pages)
+             if e.kind == "via_site"]
+
+    assert len(via.detail) < 2 * graph.MAX_DETAIL_URL + 100
+
+
+def test_get_deadline_covers_trickled_headers(monkeypatch):
+    import time
+
+    def body(handler):
+        try:
+            for byte in b"HTTP/1.1 200 OK\r\nX-Slow: " + b"a" * 30:
+                handler.wfile.write(bytes([byte]))
+                handler.wfile.flush()
+                time.sleep(0.3)
+        except OSError:
+            pass
+
+    server, _ = _serve(body)
+    monkeypatch.setattr(graph_fetch, "is_public_host", lambda host: True)
+
+    started = time.monotonic()
+    assert graph._get(f"http://127.0.0.1:{server.server_port}/", 1, None, 1000) is None
+    assert time.monotonic() - started < 1 * graph.DEADLINE_FACTOR + 1
     server.shutdown()
