@@ -55,6 +55,9 @@ jobs:
           # CRITICAL FIX: Overwrite the checked-out data.json with the one from the PR
           # This ensures that pytest runs against the new, updated file.
           cp data.json.head sherlock_project/resources/data.json
+          # The schema is data too (only read by jsonschema); without the PR's
+          # copy, any PR adding a manifest field fails against the base schema.
+          git show pr:sherlock_project/resources/data.schema.json > sherlock_project/resources/data.schema.json
 
       - name: Discover modified targets
         id: discover-modified
