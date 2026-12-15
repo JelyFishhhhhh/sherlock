@@ -202,7 +202,9 @@ class QueryNotifyPrint(QueryNotify):
                   Fore.GREEN +
                   f" {self.result.site_name}: " +
                   Style.RESET_ALL +
-                  f"{self.result.site_url_user}")
+                  f"{self.result.site_url_user}" +
+                  (Fore.YELLOW + f" ({self.result.context})" + Style.RESET_ALL
+                   if self.result.context else ""))
             if self.browse:
                 webbrowser.open(self.result.site_url_user, 2)
 

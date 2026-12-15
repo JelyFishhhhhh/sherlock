@@ -390,13 +390,25 @@ def sherlock(
             r'.loading-spinner{visibility:hidden}body.no-js .challenge-running{display:none}body.dark{background-color:#222;color:#d9d9d9}body.dark a{color:#fff}body.dark a:hover{color:#ee730a;text-decoration:underline}body.dark .lds-ring div{border-color:#999 transparent transparent}body.dark .font-red{color:#b20f03}body.dark', # 2024-05-13 Cloudflare
             r'<span id="challenge-error-text">', # 2024-11-11 Cloudflare error page
             r'AwsWafIntegration.forceRefreshToken', # 2024-11-11 Cloudfront (AWS)
-            r'{return l.onPageView}}),Object.defineProperty(r,"perimeterxIdentifiers",{enumerable:' # 2024-04-09 PerimeterX / Human Security
+            r'{return l.onPageView}}),Object.defineProperty(r,"perimeterxIdentifiers",{enumerable:', # 2024-04-09 PerimeterX / Human Security
+            r'<title>Just a moment...</title>', # 2026-12-15 Cloudflare challenge (Realmeye, Trakt)
+            r'<title>Making sure you&#39;re not a bot!</title>', # 2026-12-15 Anubis (social.tchncs.de)
+            r'<input type="hidden" name="jsc_token"', # 2026-12-15 Reddit network security block
+            r'"slardarClient": "SlardarWAF"', # 2026-12-15 TikTok
+            r"document.cookie='btime='", # 2026-12-15 opennet JS cookie challenge
         ]
+
+        # Redirects to these paths are bot challenges, not profiles.
+        WAFHitUrls = ["captcha", "challenge", "verify-human"]
 
         if error_text is not None:
             error_context = error_text
 
-        elif any(hitMsg in r.text for hitMsg in WAFHitMsgs):
+        elif (
+            any(hitMsg in r.text for hitMsg in WAFHitMsgs)
+            or any(hitUrl in r.url.lower() for hitUrl in WAFHitUrls)
+            or (r.status_code == 202 and not r.text)  # AWS WAF challenge
+        ):
             query_status = QueryStatus.WAF
 
         else:
@@ -425,10 +437,14 @@ def sherlock(
                             if error in r.text:
                                 error_flag = False
                                 break
-                    if error_flag:
-                        query_status = QueryStatus.CLAIMED
-                    else:
+                    if not error_flag or r.status_code in (404, 410):
                         query_status = QueryStatus.AVAILABLE
+                    elif r.status_code >= 400:
+                        # Blocked / rate limited / server error: page proves nothing
+                        error_context = f"HTTP {r.status_code}"
+                        query_status = QueryStatus.UNKNOWN
+                    else:
+                        query_status = QueryStatus.CLAIMED
 
                 if "status_code" in error_type and query_status is not QueryStatus.AVAILABLE:
                     error_codes = net_info.get("errorCode")
@@ -481,6 +497,9 @@ def sherlock(
             print("<<<<< END RESPONSE TEXT")
             print("VERDICT       : " + str(query_status))
             print("+++++++++++++++++++++")
+
+        if query_status is QueryStatus.CLAIMED and net_info.get("possibleFalsePositive"):
+            error_context = "Possible false positive"
 
         # Notify caller about results of query.
         result: QueryResult = QueryResult(
