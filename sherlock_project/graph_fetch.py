@@ -7,17 +7,17 @@ is checked, bodies are size-capped and each call has one wall-clock deadline.
 from __future__ import annotations
 
 import ipaddress
-import os
+import logging
 import re
 import socket
 import threading
 import time
-from typing import Optional
 from urllib.parse import urljoin, urlsplit
 
 import requests
 from urllib3.util import parse_url
 
+LOGGER = logging.getLogger(__name__)
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:129.0) Gecko/20100101 Firefox/129.0"
 MAX_PAGE_BYTES = 2_000_000
 MAX_IMAGE_BYTES = 5_000_000
@@ -47,7 +47,7 @@ def is_public_host(host: str) -> bool:
                                for info in infos)
 
 
-def _client_host(url: str) -> Optional[str]:
+def _client_host(url: str) -> str | None:
     """The host requests/urllib3 will actually connect to, lowercased."""
     try:
         prepared = requests.Request("GET", url).prepare().url
@@ -70,7 +70,7 @@ def _proxy_host_allowed(host: str) -> bool:
     return not all(NUMERIC_LABEL.match(label) for label in bare.split("."))
 
 
-def _allowed_url(url: str, proxy: Optional[str]) -> bool:
+def _allowed_url(url: str, proxy: str | None) -> bool:
     if UNSAFE_URL_CHARS.search(url):
         return False
     try:
@@ -99,17 +99,24 @@ def _read_capped(response: requests.Response, limit: int) -> bytes:
 def _abort(response: requests.Response, expired: threading.Event) -> None:
     expired.set()
     # close() from another thread does not interrupt a blocked recv(); shutdown() does.
-    # shutdown acts on the socket itself, so a dup of its fd is enough.
+    # Wrap the existing handle and detach() so it is never closed twice. Not
+    # os.dup(): on Windows sockets are SOCKET handles, not CRT fds, and dup fails.
     try:
-        with socket.socket(fileno=os.dup(response.raw.fileno())) as sock:
-            sock.shutdown(socket.SHUT_RDWR)
+        sock = socket.socket(fileno=response.raw.fileno())
     except (OSError, ValueError, AttributeError):
-        pass  # Already closed or no socket.
+        sock = None  # Already closed or no socket.
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # Peer already gone.
+        finally:
+            sock.detach()
     response.close()
 
 
-def _request(url: str, timeout: float, proxies: Optional[dict],
-             remaining: float) -> Optional[requests.Response]:
+def _request(url: str, timeout: float, proxies: dict | None,
+             remaining: float) -> requests.Response | None:
     """requests.get that gives up after `remaining` seconds, headers included.
 
     The read timeout is per recv(), so a server trickling header bytes would
@@ -125,7 +132,8 @@ def _request(url: str, timeout: float, proxies: Optional[dict],
         try:
             response = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout,
                                     proxies=proxies, stream=True, allow_redirects=False)
-        except Exception:  # Any failure in a worker thread means "no response".
+        except Exception:  # Any failure in the worker thread means "no response".
+            LOGGER.debug("request failed", exc_info=True)
             response = None
         with lock:
             if state["abandoned"] and response is not None:
@@ -145,8 +153,8 @@ def _request(url: str, timeout: float, proxies: Optional[dict],
     return None
 
 
-def _get(url: str, timeout: int, proxy: Optional[str], limit: int,
-         deadline: Optional[float] = None) -> Optional[bytes]:
+def _get(url: str, timeout: int, proxy: str | None, limit: int,
+         deadline: float | None = None) -> bytes | None:
     """GET with SSRF checks on every redirect hop, a size cap and one wall-clock deadline.
 
     `deadline` is an absolute time.monotonic() value; by default timeout * DEADLINE_FACTOR
