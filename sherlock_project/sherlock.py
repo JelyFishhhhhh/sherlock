@@ -392,6 +392,7 @@ def sherlock(
             r'<title>Making sure you&#39;re not a bot!</title>', # 2026-12-15 Anubis (social.tchncs.de)
             r'<input type="hidden" name="jsc_token"', # 2026-12-15 Reddit network security block
             r'"slardarClient": "SlardarWAF"', # 2026-12-15 TikTok
+            r'<title>Client Challenge</title>', # 2026-12-15 Scribd/SlideShare bot challenge
             r"document.cookie='btime='", # 2026-12-15 opennet JS cookie challenge
         ]
 
@@ -410,6 +411,8 @@ def sherlock(
                 for hitUrl in WAFHitUrls
             ))
             or r.headers.get("x-amzn-waf-action") == "challenge"  # AWS WAF
+            # Rate limited: the page says nothing about the account either way.
+            or r.status_code == 429
             # 202 Accepted with no body is AWS WAF's challenge (HEAD probes included);
             # profile pages are never served as 202.
             or (r.status_code == 202 and not r.text)

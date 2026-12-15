@@ -2173,7 +2173,10 @@
     "username_claimed": "bluewolfekiller"
   },
   "RocketTube": {
-    "errorMsg": "<title>Webcam Model Directory",
+    "errorMsg": [
+      "<title>Webcam Model Directory",
+      "Online Now on RocketTube</title>"
+    ],
     "errorType": "message",
     "isNSFW": true,
     "url": "https://www.rockettube.com/models/bios/{}/about.php",
