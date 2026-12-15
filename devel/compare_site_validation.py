@@ -30,9 +30,18 @@ def load_results(xml_path: Path) -> dict[tuple[str, str], bool]:
 def diff_results(
     base: dict[tuple[str, str], bool], head: dict[tuple[str, str], bool]
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """Return (regressions, fixes) for checks present in both runs."""
+    """Return (regressions, fixes) for checks present in both runs.
+
+    An F- pass on base only means something if base's F+ also passed: a site
+    that reports every username as claimed (e.g. a block page on the CI
+    runner) passes F- trivially, so losing that pass is not a regression.
+    """
     shared = sorted(base.keys() & head.keys())
-    regressions = [key for key in shared if base[key] and not head[key]]
+
+    def meaningful(site: str, check: str) -> bool:
+        return check != "F-" or base.get((site, "F+"), False)
+
+    regressions = [key for key in shared if base[key] and not head[key] and meaningful(*key)]
     fixes = [key for key in shared if not base[key] and head[key]]
     return regressions, fixes
 
@@ -55,10 +64,12 @@ def main() -> int:
     parser.add_argument("base", type=Path)
     parser.add_argument("head", type=Path)
     parser.add_argument("--retry", type=Path, help="Re-run of suspected regressions; overrides head results.")
+    parser.add_argument("--base-retry", type=Path,
+                        help="Re-run of the same suspects on base; overrides base results.")
     parser.add_argument("--regressed-out", type=Path, help="Write regressed site names (comma separated) here.")
     args = parser.parse_args()
 
-    for path in (args.base, args.head, args.retry):
+    for path in (args.base, args.head, args.retry, args.base_retry):
         if path is not None and not path.is_file():
             print(f"Error: '{path}' does not exist.", file=sys.stderr)
             return 2
@@ -70,6 +81,8 @@ def main() -> int:
         return 2
     if args.retry is not None:
         head = {**head, **load_results(args.retry)}
+    if args.base_retry is not None:
+        base = {**base, **load_results(args.base_retry)}
 
     regressions, fixes = diff_results(base, head)
     if args.regressed_out is not None:

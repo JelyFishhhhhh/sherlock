@@ -4,6 +4,8 @@ name: Detection Logic Validation
 # Validation only runs when data.json changes. This sweeps all targets on the
 # base branch and on the PR from the same runner, and fails only on per-site
 # regressions that survive a retry (CI runners hit WAFs on many sites anyway).
+# The retry re-runs suspects on BOTH base and PR back to back: the second
+# full sweep is often rate limited by sites the first sweep already hit.
 
 on:
   pull_request:
@@ -75,21 +77,27 @@ jobs:
             --regressed-out "$RESULTS/suspected.txt" || true
 
       # Site names are read from the file, never interpolated into the script.
-      - name: Retry suspected regressions on PR
+      - name: Retry suspected regressions on base and PR
         run: |
           if [ ! -s "$RESULTS/suspected.txt" ]; then
             echo "No suspected regressions."
             exit 0
           fi
+          SUSPECTED="$(cat "$RESULTS/suspected.txt")"
+          (
+            source "$(poetry env info -p)/bin/activate"
+            cd "$BASE_DIR"
+            PYTHONPATH="$BASE_DIR" pytest -q --tb no -p no:cacheprovider -m validate_targets -n 20 \
+              --chunked-sites "$SUSPECTED" --junitxml="$RESULTS/base_retry.xml" || true
+          )
           poetry run pytest -q --tb no -p no:cacheprovider -m validate_targets -n 20 \
-            --chunked-sites "$(cat "$RESULTS/suspected.txt")" \
-            --junitxml="$RESULTS/retry.xml" || true
+            --chunked-sites "$SUSPECTED" --junitxml="$RESULTS/retry.xml" || true
 
       - name: Compare and summarize
         run: |
           RETRY_ARGS=()
           if [ -f "$RESULTS/retry.xml" ]; then
-            RETRY_ARGS=(--retry "$RESULTS/retry.xml")
+            RETRY_ARGS=(--retry "$RESULTS/retry.xml" --base-retry "$RESULTS/base_retry.xml")
           fi
           set +e
           poetry run python devel/compare_site_validation.py \
