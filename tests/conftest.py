@@ -16,7 +16,9 @@ def sites_obj():
 
 @pytest.fixture(scope="session")
 def sites_info():
-    yield fetch_local_manifest()
+    # Tests target the local manifest; the upstream exclusion list changes daily
+    # (e.g. it currently drops GitHub) and would make results non-deterministic.
+    yield fetch_local_manifest(honor_exclusions=False)
 
 @pytest.fixture(scope="session")
 def remote_schema():
