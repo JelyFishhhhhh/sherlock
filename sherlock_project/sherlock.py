@@ -27,6 +27,7 @@ from argparse import ArgumentParser, RawDescriptionHelpFormatter
 from json import loads as json_loads
 from time import monotonic
 from typing import Optional
+from urllib.parse import urlsplit
 
 import requests
 from requests_futures.sessions import FuturesSession
@@ -398,7 +399,9 @@ def sherlock(
             r"document.cookie='btime='", # 2026-12-15 opennet JS cookie challenge
         ]
 
-        # Redirects to these paths are bot challenges, not profiles.
+        # Redirects to these paths are bot challenges, not profiles. Only the
+        # redirect target's path is checked, with the username removed, so a
+        # username like "challenger" is not mistaken for a challenge page.
         WAFHitUrls = ["captcha", "challenge", "verify-human"]
 
         if error_text is not None:
@@ -406,8 +409,14 @@ def sherlock(
 
         elif (
             any(hitMsg in r.text for hitMsg in WAFHitMsgs)
-            or any(hitUrl in r.url.lower() for hitUrl in WAFHitUrls)
-            or (r.status_code == 202 and not r.text)  # AWS WAF challenge
+            or (r.history and any(
+                hitUrl in urlsplit(r.url).path.lower().replace(username.lower(), "")
+                for hitUrl in WAFHitUrls
+            ))
+            or r.headers.get("x-amzn-waf-action") == "challenge"  # AWS WAF
+            # 202 Accepted with no body is AWS WAF's challenge (HEAD probes included);
+            # profile pages are never served as 202.
+            or (r.status_code == 202 and not r.text)
         ):
             query_status = QueryStatus.WAF
 
@@ -437,10 +446,11 @@ def sherlock(
                             if error in r.text:
                                 error_flag = False
                                 break
-                    if not error_flag or r.status_code in (404, 410):
+                    if not error_flag:
                         query_status = QueryStatus.AVAILABLE
                     elif r.status_code >= 400:
-                        # Blocked / rate limited / server error: page proves nothing
+                        # Blocked / rate limited / error page without errorMsg proves
+                        # nothing either way (some sites serve real profiles as 404).
                         error_context = f"HTTP {r.status_code}"
                         query_status = QueryStatus.UNKNOWN
                     else:
