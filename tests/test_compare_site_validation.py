@@ -2,6 +2,10 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
+pytest.importorskip("defusedxml")  # Only the CI workflow installs it.
+
 SCRIPT = Path(__file__).parent.parent / "devel" / "compare_site_validation.py"
 
 
