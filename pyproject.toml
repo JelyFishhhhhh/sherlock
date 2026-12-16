@@ -66,3 +66,8 @@ defusedxml = "^0.7.1"
 
 [tool.poetry.scripts]
 sherlock = 'sherlock_project.sherlock:main'
+
+[tool.ruff]
+# The package supports Python 3.9 (see tool.poetry.dependencies); keep ruff
+# from suggesting syntax that fails at runtime there.
+target-version = "py39"

@@ -1,7 +1,10 @@
 name: Modified Target Validation
 
+# pull_request (not pull_request_target): GitHub blocks pull_request_target on
+# public repos by default, and it would hand fork PRs a write token. Fork PRs get
+# a read-only token, so they get the job summary but no PR comment.
 on:
-  pull_request_target:
+  pull_request:
     branches:
       - master
     paths:
@@ -52,6 +55,13 @@ jobs:
           # CRITICAL FIX: Overwrite the checked-out data.json with the one from the PR
           # This ensures that pytest runs against the new, updated file.
           cp data.json.head sherlock_project/resources/data.json
+          # The schema is data too (only read by jsonschema); without the PR's
+          # copy, any PR adding a manifest field fails against the base schema.
+          git show pr:sherlock_project/resources/data.schema.json > sherlock_project/resources/data.schema.json
+          # Run the PR's engine and tests too: pull_request has a read-only token,
+          # and base tests cannot honor manifest fields the PR introduces
+          # (e.g. possibleFalsePositive, request_method).
+          git checkout pr -- sherlock_project tests
 
       - name: Discover modified targets
         id: discover-modified
@@ -107,8 +117,14 @@ jobs:
           )
           echo "$summary" > validation_summary.md
 
-      - name: Announce validation results
+      - name: Write validation summary
         if: steps.discover-modified.outputs.changed_targets != ''
+        run: cat validation_summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Announce validation results
+        if: >-
+          steps.discover-modified.outputs.changed_targets != '' &&
+          github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/github-script@v8
         with:
           script: |

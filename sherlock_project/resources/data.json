@@ -117,6 +117,7 @@
   "Apple Discussions": {
     "errorMsg": "Looking for something in Apple Support Communities?",
     "errorType": "message",
+    "possibleFalsePositive": true,
     "url": "https://discussions.apple.com/profile/{}",
     "urlMain": "https://discussions.apple.com",
     "username_claimed": "jason"
@@ -144,6 +145,7 @@
       "Internet Archive services are temporarily offline"
     ],
     "errorType": "message",
+    "possibleFalsePositive": true,
     "url": "https://archive.org/details/@{}",
     "urlMain": "https://archive.org",
     "urlProbe": "https://archive.org/details/@{}?noscript=true",
@@ -427,6 +429,7 @@
   },
   "Championat": {
     "errorType": "status_code",
+    "possibleFalsePositive": true,
     "url": "https://www.championat.com/user/{}",
     "urlMain": "https://www.championat.com/",
     "username_claimed": "blue"
@@ -562,12 +565,13 @@
     "username_claimed": "example"
   },
   "Codolio": {
-    "errorType": "message",
     "errorMsg": "<title>Page Not Found | Codolio</title>",
+    "errorType": "message",
+    "possibleFalsePositive": true,
+    "regexCheck": "^[a-zA-Z0-9_-]{3,30}$",
     "url": "https://codolio.com/profile/{}",
     "urlMain": "https://codolio.com/",
-    "username_claimed": "testuser",
-    "regexCheck": "^[a-zA-Z0-9_-]{3,30}$"
+    "username_claimed": "testuser"
   },
   "Coinvote": {
     "errorType": "status_code",
@@ -724,7 +728,10 @@
     "url": "https://discord.com",
     "urlMain": "https://discord.com/",
     "urlProbe": "https://discord.com/api/v9/unique-username/username-attempt-unauthed",
-    "errorMsg": ["{\"taken\":false}", "The resource is being rate limited"],
+    "errorMsg": [
+      "{\"taken\":false}",
+      "The resource is being rate limited"
+    ],
     "request_method": "POST",
     "request_payload": {
       "username": "{}"
@@ -775,7 +782,7 @@
     "regexCheck": "^[a-zA-Z][a-zA-Z0-9_-]*$",
     "url": "https://dribbble.com/{}",
     "urlMain": "https://dribbble.com/",
-    "username_claimed": "blue"
+    "username_claimed": "simplebits"
   },
   "Duolingo": {
     "errorMsg": "{\"users\":[]}",
@@ -833,9 +840,31 @@
   },
   "F3.cool": {
     "errorType": "status_code",
+    "possibleFalsePositive": true,
     "url": "https://f3.cool/{}/",
     "urlMain": "https://f3.cool/",
     "username_claimed": "blue"
+  },
+  "Facebook": {
+    "__comment__": "With browser navigation headers, logged-out profile/page URLs render route comet.fbweb.CometProfilePlusLoggedOutRoute; missing usernames render comet.fbweb.CometErrorRoute (language independent). Private, restricted or deactivated profiles also get the error route, so they are reported as not found. Without the Sec-Fetch headers Facebook returns HTTP 400 (reported as unknown).",
+    "errorMsg": [
+      "\"canonicalRouteName\":\"comet.fbweb.CometErrorRoute\"",
+      "<title>Log into Facebook</title>"
+    ],
+    "errorType": "message",
+    "headers": {
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9",
+      "Sec-Fetch-Dest": "document",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Site": "none",
+      "Sec-Fetch-User": "?1"
+    },
+    "regexCheck": "^[a-zA-Z0-9.]{3,50}(?<!\\.com|\\.org|\\.net)$",
+    "unverifiableFromDatacenter": true,
+    "url": "https://www.facebook.com/{}",
+    "urlMain": "https://www.facebook.com/",
+    "username_claimed": "zuck"
   },
   "Fameswap": {
     "errorType": "status_code",
@@ -959,7 +988,7 @@
     "username_claimed": "blue"
   },
   "GeeksforGeeks": {
-    "errorMsg": "false   | GeeksforGeeks Profile",
+    "errorMsg": "<title>undefined",
     "errorType": "message",
     "url": "https://auth.geeksforgeeks.org/user/{}",
     "urlMain": "https://www.geeksforgeeks.org/",
@@ -1122,7 +1151,10 @@
   },
   "HackerNews": {
     "__comment__": "First errMsg invalid, second errMsg rate limited. Not ideal. Adjust for better rate limit filtering.",
-    "errorMsg": ["No such user.", "Sorry."],
+    "errorMsg": [
+      "No such user.",
+      "Sorry."
+    ],
     "errorType": "message",
     "url": "https://news.ycombinator.com/user?id={}",
     "urlMain": "https://news.ycombinator.com/",
@@ -1163,6 +1195,7 @@
   },
   "Hashnode": {
     "errorType": "status_code",
+    "possibleFalsePositive": true,
     "url": "https://hashnode.com/@{}",
     "urlMain": "https://hashnode.com",
     "username_claimed": "blue"
@@ -1209,6 +1242,7 @@
   "Hubski": {
     "errorMsg": "No such user",
     "errorType": "message",
+    "possibleFalsePositive": true,
     "url": "https://hubski.com/user/{}",
     "urlMain": "https://hubski.com/",
     "username_claimed": "blue"
@@ -1256,6 +1290,7 @@
     "errorMsg": "Not found",
     "errorType": "message",
     "isNSFW": true,
+    "trustErrorMsg": true,
     "url": "https://www.imagefap.com/profile/{}",
     "urlMain": "https://www.imagefap.com/",
     "username_claimed": "blue"
@@ -1280,14 +1315,22 @@
     "username_claimed": "blue"
   },
   "Instagram": {
-    "errorType": "status_code",
-    "url": "https://instagram.com/{}",
-    "urlMain": "https://instagram.com/",
-    "urlProbe": "https://imginn.com/{}",
+    "__comment__": "First-party probe of the logged-out instagram.com profile page (previously used the third-party imginn.com mirror, now behind a Cloudflare challenge). With Sec-Fetch-Mode: navigate, existing users render PolarisLoggedOutDesktopWWWProfileRoute and missing users PolarisErrorRoute. Without that header every profile renders the error route.",
+    "errorMsg": "\"canonicalRouteName\":\"comet.igweb.PolarisErrorRoute\"",
+    "errorType": "message",
+    "headers": {
+      "Accept-Language": "en-US,en;q=0.9",
+      "Sec-Fetch-Mode": "navigate"
+    },
+    "regexCheck": "^[a-zA-Z0-9._]{1,30}$",
+    "unverifiableFromDatacenter": true,
+    "url": "https://www.instagram.com/{}/",
+    "urlMain": "https://www.instagram.com/",
     "username_claimed": "instagram"
   },
   "Instapaper": {
     "errorType": "status_code",
+    "possibleFalsePositive": true,
     "request_method": "GET",
     "url": "https://www.instapaper.com/p/{}",
     "urlMain": "https://www.instapaper.com/",
@@ -1356,7 +1399,7 @@
     "username_claimed": "laurent"
   },
   "Jupyter Community Forum": {
-    "errorMsg": "Oops! That page doesn’t exist or is private.",
+    "errorMsg": "Oops! That page doesn\u2019t exist or is private.",
     "errorType": "message",
     "url": "https://discourse.jupyter.org/u/{}/summary",
     "urlMain": "https://discourse.jupyter.org",
@@ -1479,17 +1522,21 @@
     "urlMain": "https://lichess.org",
     "username_claimed": "john"
   },
- "LinkedIn": {
-    "errorType": "status_code",
+  "LinkedIn": {
+    "__comment__": "Public profiles are served logged out with HTTP 200. Missing vanity URLs get HTTP 999 with a JS redirect to /authwall, but LinkedIn also serves that authwall to throttled clients and for profiles with restricted public visibility, so 'not found' is not conclusive; found results are reliable.",
+    "errorMsg": [
+      "/authwall?trk=",
+      "LinkedIn Login, Sign in | LinkedIn"
+    ],
+    "errorType": "message",
     "headers": {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-      "Accept-Language": "en-US,en;q=0.9",
-      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9"
     },
-    "regexCheck": "^[a-zA-Z0-9]{3,100}$",
-    "request_method": "GET",
-    "url": "https://linkedin.com/in/{}",
-    "urlMain": "https://linkedin.com",
+    "regexCheck": "^[a-zA-Z0-9-]{3,100}$",
+    "unverifiableFromDatacenter": true,
+    "url": "https://www.linkedin.com/in/{}",
+    "urlMain": "https://www.linkedin.com/",
     "username_claimed": "paulpfeister"
   },
   "Linktree": {
@@ -1564,6 +1611,7 @@
   },
   "Memrise": {
     "errorType": "status_code",
+    "possibleFalsePositive": true,
     "url": "https://www.memrise.com/user/{}/",
     "urlMain": "https://www.memrise.com/",
     "username_claimed": "blue"
@@ -1763,10 +1811,22 @@
     "username_claimed": "blue"
   },
   "Odysee": {
-    "errorMsg": "<link rel=\"canonical\" content=\"odysee.com\"/>",
+    "errorMsg": "\"NOT_FOUND\"",
     "errorType": "message",
+    "request_method": "POST",
+    "request_payload": {
+      "jsonrpc": "2.0",
+      "method": "resolve",
+      "params": {
+        "urls": [
+          "lbry://@{}"
+        ]
+      },
+      "id": 1
+    },
     "url": "https://odysee.com/@{}",
     "urlMain": "https://odysee.com/",
+    "urlProbe": "https://api.na-backend.odysee.com/api/v1/proxy?m=resolve",
     "username_claimed": "Odysee"
   },
   "Opensource": {
@@ -1820,6 +1880,7 @@
   "Patched": {
     "errorMsg": "The member you specified is either invalid or doesn't exist.",
     "errorType": "message",
+    "trustErrorMsg": true,
     "url": "https://patched.sh/User/{}",
     "urlMain": "https://patched.sh/",
     "username_claimed": "blue"
@@ -2019,7 +2080,7 @@
     "username_claimed": "Blue"
   },
   "Python.org Discussions": {
-    "errorMsg": "Oops! That page doesn’t exist or is private.",
+    "errorMsg": "Oops! That page doesn\u2019t exist or is private.",
     "errorType": "message",
     "url": "https://discuss.python.org/u/{}/summary",
     "urlMain": "https://discuss.python.org",
@@ -2033,7 +2094,8 @@
     "username_claimed": "blue"
   },
   "Rarible": {
-    "errorType": "status_code",
+    "errorMsg": "404 - Page Not Found",
+    "errorType": "message",
     "url": "https://rarible.com/marketplace/api/v4/urls/{}",
     "urlMain": "https://rarible.com/",
     "username_claimed": "blue"
@@ -2114,12 +2176,16 @@
     "username_claimed": "bluewolfekiller"
   },
   "RocketTube": {
-    "errorMsg": "OOPS! Houston, we have a problem",
+    "errorMsg": [
+      "<title>Webcam Model Directory",
+      "Online Now on RocketTube</title>"
+    ],
     "errorType": "message",
     "isNSFW": true,
-    "url": "https://www.rockettube.com/{}",
+    "unverifiableFromDatacenter": true,
+    "url": "https://www.rockettube.com/models/bios/{}/about.php",
     "urlMain": "https://www.rockettube.com/",
-    "username_claimed": "Tatteddick5600"
+    "username_claimed": "jean-broc"
   },
   "RoyalCams": {
     "errorType": "status_code",
@@ -2128,7 +2194,7 @@
     "username_claimed": "asuna-black"
   },
   "Ruby Forums": {
-    "errorMsg": "Oops! That page doesn’t exist or is private.",
+    "errorMsg": "Oops! That page doesn\u2019t exist or is private.",
     "errorType": "message",
     "url": "https://ruby-forum.com/u/{}/summary",
     "urlMain": "https://ruby-forums.com",
@@ -2188,7 +2254,8 @@
     "username_claimed": "ko"
   },
   "Shelf": {
-    "errorType": "status_code",
+    "errorMsg": "User Not Found",
+    "errorType": "message",
     "url": "https://www.shelf.im/{}",
     "urlMain": "https://www.shelf.im/",
     "username_claimed": "blue"
@@ -2234,8 +2301,8 @@
     "username_claimed": "blue"
   },
   "SlideShare": {
+    "errorMsg": ">Page no longer exists</title>",
     "errorType": "message",
-    "errorMsg": "<title>Page no longer exists</title>",
     "url": "https://slideshare.net/{}",
     "urlMain": "https://slideshare.net/",
     "username_claimed": "blue"
@@ -2289,8 +2356,9 @@
     "username_claimed": "blue"
   },
   "SpaceHey": {
-    "errorType": "message",
     "errorMsg": "Not Found (Error 404) | SpaceHey",
+    "errorType": "message",
+    "unverifiableFromDatacenter": true,
     "url": "https://spacehey.com/{}",
     "urlMain": "https://spacehey.com/",
     "username_claimed": "blue"
@@ -2515,6 +2583,7 @@
   "Trakt": {
     "errorType": "status_code",
     "regexCheck": "^[^.]*$",
+    "request_method": "GET",
     "url": "https://www.trakt.tv/users/{}",
     "urlMain": "https://www.trakt.tv/",
     "username_claimed": "blue"
@@ -2569,7 +2638,6 @@
     "urlMain": "https://www.twitch.tv",
     "username_claimed": "xqc"
   },
-
   "Trovo": {
     "errorMsg": "Uh Ohhh...",
     "errorType": "message",
@@ -2578,15 +2646,16 @@
     "username_claimed": "Aimilios"
   },
   "Twitter": {
+    "__comment__": "First-party probe of the logged-out x.com profile page (previously used the third-party nitter.privacydev.net mirror, now dead). Missing users get HTTP 404 'User Profile Not Found'; reserved paths redirect to the home/login page. 429 or other errors without these markers are reported as unknown.",
     "errorMsg": [
-      "<div class=\"error-panel\"><span>User ",
-      "<title>429 Too Many Requests</title>"
+      "<title>User Profile Not Found",
+      "<meta property=\"og:url\" content=\"https://x.com/\"/>",
+      "<title>X - The Everything App"
     ],
     "errorType": "message",
     "regexCheck": "^[a-zA-Z0-9_]{1,15}$",
     "url": "https://x.com/{}",
     "urlMain": "https://x.com/",
-    "urlProbe": "https://nitter.privacydev.net/{}",
     "username_claimed": "blue"
   },
   "Typeracer": {
@@ -2649,7 +2718,9 @@
     "username_claimed": "red"
   },
   "Venmo": {
-    "errorMsg": ["Venmo | Page Not Found"],
+    "errorMsg": [
+      "Venmo | Page Not Found"
+    ],
     "errorType": "message",
     "headers": {
       "Host": "account.venmo.com"
@@ -2810,15 +2881,15 @@
     "username_claimed": "blue"
   },
   "YandexMusic": {
-    "__comment__": "The first and third errorMsg relate to geo-restrictions and bot detection/captchas.",
+    "__comment__": "Public API: 200 for logins with a music profile, 401 for unknown logins, 403 'owner must have music sid' for Yandex accounts without a music profile. The web profile is geo-restricted and returns 404 for everyone.",
     "errorMsg": [
-      "\u041e\u0448\u0438\u0431\u043a\u0430 404",
-      "<meta name=\"description\" content=\"\u041e\u0442\u043a\u0440\u044b\u0432\u0430\u0439\u0442\u0435 \u043d\u043e\u0432\u0443\u044e \u043c\u0443\u0437\u044b\u043a\u0443 \u043a\u0430\u0436\u0434\u044b\u0439 \u0434\u0435\u043d\u044c.",
-      "<input type=\"submit\" class=\"CheckboxCaptcha-Button\""
+      "User should be authenticated or ownerUid defined",
+      "owner must have music sid"
     ],
     "errorType": "message",
     "url": "https://music.yandex/users/{}/playlists",
     "urlMain": "https://music.yandex",
+    "urlProbe": "https://api.music.yandex.net/users/{}",
     "username_claimed": "ya.playlist"
   },
   "YouNow": {
@@ -2858,6 +2929,7 @@
   },
   "authorSTREAM": {
     "errorType": "status_code",
+    "possibleFalsePositive": true,
     "url": "http://www.authorstream.com/{}/",
     "urlMain": "http://www.authorstream.com/",
     "username_claimed": "blue"
@@ -2888,11 +2960,9 @@
     "username_claimed": "blue"
   },
   "dailykos": {
-    "errorMsg": "{\"result\":true,\"message\":null}",
-    "errorType": "message",
+    "errorType": "status_code",
     "url": "https://www.dailykos.com/user/{}",
     "urlMain": "https://www.dailykos.com",
-    "urlProbe": "https://www.dailykos.com/signup/check_nickname?nickname={}",
     "username_claimed": "blue"
   },
   "datingRU": {
@@ -3075,7 +3145,8 @@
     "username_claimed": "MagicLike"
   },
   "mercadolivre": {
-    "errorType": "status_code",
+    "errorMsg": "Parece que esta p\u00e1gina n\u00e3o existe",
+    "errorType": "message",
     "url": "https://www.mercadolivre.com.br/perfil/{}",
     "urlMain": "https://www.mercadolivre.com.br",
     "username_claimed": "blue"
@@ -3202,6 +3273,7 @@
   },
   "social.tchncs.de": {
     "errorType": "status_code",
+    "request_method": "GET",
     "url": "https://social.tchncs.de/@{}",
     "urlMain": "https://social.tchncs.de/",
     "username_claimed": "Milan"
@@ -3219,13 +3291,17 @@
     "username_claimed": "green"
   },
   "threads": {
-    "errorMsg": "<title>Threads • Log in</title>",
+    "__comment__": "Logged-out profile pages render for existing users; missing users redirect to the login page when Sec-Fetch-Mode: navigate is sent (bare SPA shell titled 'Threads' otherwise).",
+    "errorMsg": [
+      "<title>Threads \u2022 Log in</title>",
+      "<title>Threads</title>"
+    ],
     "errorType": "message",
     "headers": {
       "Sec-Fetch-Mode": "navigate"
     },
-    "url": "https://www.threads.net/@{}",
-    "urlMain": "https://www.threads.net/",
+    "url": "https://www.threads.com/@{}",
+    "urlMain": "https://www.threads.com/",
     "username_claimed": "zuck"
   },
   "toster": {

@@ -1,8 +1,11 @@
-import os
 import json
+import os
 import urllib
+
 import pytest
+
 from sherlock_project.sites import SitesInformation
+
 
 def fetch_local_manifest(honor_exclusions: bool = True) -> dict[str, dict[str, str]]:
     sites_obj = SitesInformation(data_file_path=os.path.join(os.path.dirname(__file__), "../sherlock_project/resources/data.json"), honor_exclusions=honor_exclusions)
@@ -16,11 +19,15 @@ def sites_obj():
 
 @pytest.fixture(scope="session")
 def sites_info():
-    yield fetch_local_manifest()
+    # Tests target the local manifest; the upstream exclusion list changes daily
+    # (e.g. it currently drops GitHub) and would make results non-deterministic.
+    yield fetch_local_manifest(honor_exclusions=False)
 
 @pytest.fixture(scope="session")
 def remote_schema():
-    schema_url: str = 'https://raw.githubusercontent.com/sherlock-project/sherlock/master/sherlock_project/resources/data.schema.json'
+    # The fork publishes its own schema (upstream is unmaintained). A PR that
+    # changes the schema fails this test until the schema lands on master.
+    schema_url: str = 'https://raw.githubusercontent.com/JelyFishhhhhh/sherlock/master/sherlock_project/resources/data.schema.json'
     with urllib.request.urlopen(schema_url) as remoteschema:
         schemadat = json.load(remoteschema)
     yield schemadat

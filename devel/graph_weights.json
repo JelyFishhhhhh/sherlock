@@ -1,0 +1,199 @@
+{
+  "model": "Fellegi-Sunter; u from cross-person pairs; m and lambda by EM (u fixed, groups within/alias); one-sided 95% Clopper-Pearson bounds",
+  "date": "2026-12-15",
+  "timeout": 15,
+  "seed": 1969,
+  "sampling": {
+    "procedure": "gh api /users?since=<uniform 1..190000000>&per_page=100 at 30 offsets, shuffled; kept type=User, not a bot, login ^[A-Za-z0-9_-]{4,39}$, public_repos>=1, followers<=500; twitter_username != login => labelled 2-alias person (first 20); remainder single-alias; pooled with the previous run's 16 single-alias handles (3 distinct claimed usernames from data.json + 13 public developer handles) for power on rare kinds",
+    "seed": 1969,
+    "persons": 68,
+    "labelled_persons": 12,
+    "usernames_file_sha256": "960fbf660cd0b712a04aced82049c21e02c390220308b6357ddb1e260aa91ed9",
+    "note": "usernames of private individuals are kept out of the repo"
+  },
+  "accounts": {
+    "claimed": 2005,
+    "trusted": 1208
+  },
+  "pairs": {
+    "within": 21378,
+    "alias": 500,
+    "cross": 61018
+  },
+  "em": {
+    "lambda": {
+      "within": 0.1064979049931999,
+      "alias": 0.06445756437114904
+    },
+    "lambda_within_lower": 0.10304393986638694,
+    "loglik": -5486.8287996827385,
+    "iterations": 270,
+    "converged": true,
+    "best_start_lambda": 0.01,
+    "group_mass": {
+      "within": {
+        "matches": 2276.7122129446275,
+        "pairs": 21378
+      },
+      "alias": {
+        "matches": 32.22878218557452,
+        "pairs": 500
+      }
+    }
+  },
+  "weights": {
+    "link": {
+      "m_lo": 0.03165029316979766,
+      "u_hi": 0.0001722862103491366,
+      "m_point": 0.03796985786360907,
+      "m_effective_agree": 87.67016140055387,
+      "m_effective_n": 2308.9409951302023,
+      "u_agree": 5,
+      "u_n": 61018,
+      "w_bits": 7.521267818837974
+    },
+    "via_site": {
+      "m_lo": 0.025810877422582208,
+      "u_hi": 0.00012706667713153087,
+      "m_point": 0.031566620083697094,
+      "m_effective_agree": 72.88546318894859,
+      "m_effective_n": 2308.9409951302023,
+      "u_agree": 3,
+      "u_n": 61018,
+      "w_bits": 7.666249638097966
+    },
+    "shared_link": {
+      "m_lo": 0.03159454470321431,
+      "u_hi": 4.9094672648942284e-05,
+      "m_point": 0.037909010697958,
+      "m_effective_agree": 87.52966888534462,
+      "m_effective_n": 2308.9409951302023,
+      "u_agree": 0,
+      "u_n": 61018,
+      "w_bits": 9.329893276895188
+    },
+    "avatar": {
+      "m_lo": 0.0033285023666818556,
+      "u_hi": 0.00010317565320279448,
+      "m_point": 0.0056238523940405375,
+      "m_effective_agree": 12.98514334316133,
+      "m_effective_n": 2308.9409951302023,
+      "u_agree": 2,
+      "u_n": 61018,
+      "w_bits": 5.011698716906072
+    },
+    "name": {
+      "m_lo": 0.37771552790475693,
+      "u_hi": 4.9094672648942284e-05,
+      "m_point": 0.39455683511421846,
+      "m_effective_agree": 911.0084515040468,
+      "m_effective_n": 2308.9409951302023,
+      "u_agree": 0,
+      "u_n": 61018,
+      "w_bits": 12.909445990209468
+    },
+    "same_site": {
+      "m_lo": 3.111507638930571e-61,
+      "u_hi": 0.02746122529760131,
+      "m_point": 1e-09,
+      "m_effective_agree": 2.7091715088649086e-08,
+      "m_effective_n": 32.22878218557452,
+      "u_agree": 1609,
+      "u_n": 61018,
+      "w_bits": 0.0
+    }
+  },
+  "jackknife": {
+    "lambda_within": {
+      "estimate": 0.1064979049931999,
+      "jackknife_se": 0.01715800414857456,
+      "interval95": [
+        0.07286821686199377,
+        0.14012759312440604
+      ]
+    },
+    "lambda_alias": {
+      "estimate": 0.06445756437114904,
+      "jackknife_se": 0.032255682457538015,
+      "interval95": [
+        0.0012364267543745339,
+        0.12767870198792353
+      ]
+    },
+    "m_link": {
+      "estimate": 0.03796985786360907,
+      "jackknife_se": 0.010402111838900621,
+      "interval95": [
+        0.01758171865936385,
+        0.058357997067854286
+      ]
+    },
+    "m_via_site": {
+      "estimate": 0.031566620083697094,
+      "jackknife_se": 0.016562070778893587,
+      "interval95": [
+        -0.0008950386429343316,
+        0.06402827881032852
+      ]
+    },
+    "m_shared_link": {
+      "estimate": 0.037909010697958,
+      "jackknife_se": 0.018196684237149142,
+      "interval95": [
+        0.002243509593145683,
+        0.0735745118027703
+      ]
+    },
+    "m_avatar": {
+      "estimate": 0.0056238523940405375,
+      "jackknife_se": 0.0015635167861877133,
+      "interval95": [
+        0.0025593594931126195,
+        0.008688345294968456
+      ]
+    },
+    "m_name": {
+      "estimate": 0.39455683511421846,
+      "jackknife_se": 0.0522334879667657,
+      "interval95": [
+        0.2921791986993577,
+        0.4969344715290792
+      ]
+    },
+    "m_same_site": {
+      "estimate": 1e-09,
+      "jackknife_se": 0.020527263668000402,
+      "interval95": [
+        -0.040233435789280785,
+        0.04023343778928078
+      ]
+    }
+  },
+  "held_out_check": {
+    "train_persons": 34,
+    "test_persons": 34,
+    "test_alias_pairs": 304,
+    "test_cross_pairs": 16558,
+    "auc": 0.5081934873268447,
+    "alias_pairs_with_evidence": 5,
+    "cross_pairs_with_evidence": 1
+  },
+  "false_positive_rates": {
+    "flagged": {
+      "claimed": 30,
+      "checks": 30,
+      "rate": 1.0,
+      "effective_n": 10,
+      "upper": 1.0
+    },
+    "other": {
+      "claimed": 2,
+      "checks": 1098,
+      "rate": 0.0018214936247723133,
+      "effective_n": 453,
+      "upper": 0.00980056900429832
+    }
+  },
+  "prior_claimed": 0.3210045791984702,
+  "prior_low_confidence": 0.0
+}

@@ -12,23 +12,24 @@ from __future__ import annotations
 import sys
 
 try:
-    from sherlock_project.__init__ import import_error_test_var # noqa: F401
+    from sherlock_project.__init__ import import_error_test_var  # noqa: F401
 except ImportError:
     print("Did you run Sherlock with `python3 sherlock/sherlock.py ...`?")
     print("This is an outdated method. Please see https://sherlockproject.xyz/installation for up to date instructions.")
     sys.exit(1)
 
 import csv
-import signal
-import pandas as pd
 import os
 import re
-from argparse import ArgumentParser, RawDescriptionHelpFormatter
+import signal
+from argparse import ArgumentParser, ArgumentTypeError, RawDescriptionHelpFormatter
 from json import loads as json_loads
 from time import monotonic
-from typing import Optional
+from urllib.parse import urlsplit
 
+import pandas as pd
 import requests
+from colorama import init
 from requests_futures.sessions import FuturesSession
 
 from sherlock_project.__init__ import (
@@ -37,14 +38,11 @@ from sherlock_project.__init__ import (
     __version__,
     forge_api_latest_release,
 )
-
-from sherlock_project.result import QueryStatus
-from sherlock_project.result import QueryResult
-from sherlock_project.notify import QueryNotify
-from sherlock_project.notify import QueryNotifyPrint
+from sherlock_project.graph import write_graph_report
+from sherlock_project.graph_render import validate_output_path
+from sherlock_project.notify import QueryNotify, QueryNotifyPrint
+from sherlock_project.result import QueryResult, QueryStatus
 from sherlock_project.sites import SitesInformation
-from colorama import init
-from argparse import ArgumentTypeError
 
 
 class SherlockFuturesSession(FuturesSession):
@@ -106,9 +104,7 @@ class SherlockFuturesSession(FuturesSession):
             # No response hook was already defined, so install it ourselves.
             hooks["response"] = [response_time]
 
-        return super(SherlockFuturesSession, self).request(
-            method, url, hooks=hooks, *args, **kwargs
-        )
+        return super().request(method, url, *args, hooks=hooks, **kwargs)
 
 
 def get_response(request_future, error_type, social_network):
@@ -176,7 +172,7 @@ def sherlock(
     site_data: dict[str, dict[str, str]],
     query_notify: QueryNotify,
     dump_response: bool = False,
-    proxy: Optional[str] = None,
+    proxy: str | None = None,
     timeout: int = 60,
 ) -> dict[str, dict[str, str | QueryResult]]:
     """Run Sherlock Analysis.
@@ -358,7 +354,7 @@ def sherlock(
 
         # Retrieve future and ensure it has finished
         future = net_info["request_future"]
-        r, error_text, exception_text = get_response(
+        r, error_text, _exception_text = get_response(
             request_future=future, error_type=error_type, social_network=social_network
         )
 
@@ -369,13 +365,14 @@ def sherlock(
             response_time = None
 
         # Attempt to get request information
+        # r is None when the request itself failed.
         try:
             http_status = r.status_code
-        except Exception:
+        except AttributeError:
             http_status = "?"
         try:
             response_text = r.text.encode(r.encoding or "UTF-8")
-        except Exception:
+        except (AttributeError, LookupError, UnicodeError):
             response_text = ""
 
         query_status = QueryStatus.UNKNOWN
@@ -390,13 +387,36 @@ def sherlock(
             r'.loading-spinner{visibility:hidden}body.no-js .challenge-running{display:none}body.dark{background-color:#222;color:#d9d9d9}body.dark a{color:#fff}body.dark a:hover{color:#ee730a;text-decoration:underline}body.dark .lds-ring div{border-color:#999 transparent transparent}body.dark .font-red{color:#b20f03}body.dark', # 2024-05-13 Cloudflare
             r'<span id="challenge-error-text">', # 2024-11-11 Cloudflare error page
             r'AwsWafIntegration.forceRefreshToken', # 2024-11-11 Cloudfront (AWS)
-            r'{return l.onPageView}}),Object.defineProperty(r,"perimeterxIdentifiers",{enumerable:' # 2024-04-09 PerimeterX / Human Security
+            r'{return l.onPageView}}),Object.defineProperty(r,"perimeterxIdentifiers",{enumerable:', # 2024-04-09 PerimeterX / Human Security
+            r'<title>Just a moment...</title>', # 2026-12-15 Cloudflare challenge (Realmeye, Trakt)
+            r'<title>Making sure you&#39;re not a bot!</title>', # 2026-12-15 Anubis (social.tchncs.de)
+            r'<input type="hidden" name="jsc_token"', # 2026-12-15 Reddit network security block
+            r'"slardarClient": "SlardarWAF"', # 2026-12-15 TikTok
+            r'<title>Client Challenge</title>', # 2026-12-15 Scribd/SlideShare bot challenge
+            r"document.cookie='btime='", # 2026-12-15 opennet JS cookie challenge
         ]
+
+        # Redirects to these paths are bot challenges, not profiles. Only the
+        # redirect target's path is checked, with the username removed, so a
+        # username like "challenger" is not mistaken for a challenge page.
+        WAFHitUrls = ["captcha", "challenge", "verify-human"]
 
         if error_text is not None:
             error_context = error_text
 
-        elif any(hitMsg in r.text for hitMsg in WAFHitMsgs):
+        elif (
+            any(hitMsg in r.text for hitMsg in WAFHitMsgs)
+            or (r.history and any(
+                hitUrl in urlsplit(r.url).path.lower().replace(username.lower(), "")
+                for hitUrl in WAFHitUrls
+            ))
+            or r.headers.get("x-amzn-waf-action") == "challenge"  # AWS WAF
+            # Rate limited: the page says nothing about the account either way.
+            or r.status_code == 429
+            # 202 Accepted with no body is AWS WAF's challenge (HEAD probes included);
+            # profile pages are never served as 202.
+            or (r.status_code == 202 and not r.text)
+        ):
             query_status = QueryStatus.WAF
 
         else:
@@ -425,10 +445,16 @@ def sherlock(
                             if error in r.text:
                                 error_flag = False
                                 break
-                    if error_flag:
-                        query_status = QueryStatus.CLAIMED
-                    else:
+                    if not error_flag:
                         query_status = QueryStatus.AVAILABLE
+                    elif r.status_code >= 400 and not net_info.get("trustErrorMsg"):
+                        # Blocked / rate limited / error page without errorMsg proves
+                        # nothing either way. Sites that serve real profiles with a
+                        # 4xx status opt out with "trustErrorMsg": true.
+                        error_context = f"HTTP {r.status_code}"
+                        query_status = QueryStatus.UNKNOWN
+                    else:
+                        query_status = QueryStatus.CLAIMED
 
                 if "status_code" in error_type and query_status is not QueryStatus.AVAILABLE:
                     error_codes = net_info.get("errorCode")
@@ -438,9 +464,10 @@ def sherlock(
                     if isinstance(error_codes, int):
                         error_codes = [error_codes]
 
-                    if error_codes is not None and r.status_code in error_codes:
-                        query_status = QueryStatus.AVAILABLE
-                    elif r.status_code >= 300 or r.status_code < 200:
+                    if (
+                        (error_codes is not None and r.status_code in error_codes)
+                        or not 200 <= r.status_code < 300
+                    ):
                         query_status = QueryStatus.AVAILABLE
 
                 if "response_url" in error_type and query_status is not QueryStatus.AVAILABLE:
@@ -465,10 +492,8 @@ def sherlock(
             except KeyError:
                 pass
             print("Results...")
-            try:
+            if r is not None:
                 print(f"RESPONSE CODE : {r.status_code}")
-            except Exception:
-                pass
             try:
                 print(f"ERROR TEXT    : {net_info['errorMsg']}")
             except KeyError:
@@ -476,11 +501,14 @@ def sherlock(
             print(">>>>> BEGIN RESPONSE TEXT")
             try:
                 print(r.text)
-            except Exception:
-                pass
+            except (AttributeError, UnicodeError):
+                print("(response text unavailable)")
             print("<<<<< END RESPONSE TEXT")
             print("VERDICT       : " + str(query_status))
             print("+++++++++++++++++++++")
+
+        if query_status is QueryStatus.CLAIMED and net_info.get("possibleFalsePositive"):
+            error_context = "Possible false positive"
 
         # Notify caller about results of query.
         result: QueryResult = QueryResult(
@@ -695,7 +723,21 @@ def main():
         help="Ignore upstream exclusions (may return more false positives)",
     )
 
+    parser.add_argument(
+        "--graph",
+        metavar="OUTPUT.html",
+        default=None,
+        help="Merge results of all usernames (aliases), fetch found profiles for "
+        "evidence and write a scored relationship graph (HTML + JSON).",
+    )
+
     args = parser.parse_args()
+
+    if args.graph:
+        try:
+            validate_output_path(args.graph)
+        except ValueError as error:
+            parser.error(str(error))
 
     # If the user presses CTRL-C, exit gracefully without throwing errors
     signal.signal(signal.SIGINT, handler)
@@ -712,7 +754,7 @@ def main():
                 f"\n{latest_release_json['html_url']}"
             )
 
-    except Exception as error:
+    except (requests.RequestException, ValueError, KeyError, TypeError) as error:
         print(f"A problem occurred while checking for an update: {error}")
 
     # Make prompts
@@ -745,28 +787,27 @@ def main():
             )
         else:
             json_file_location = args.json_file
-            if args.json_file:
-                # If --json parameter is a number, interpret it as a pull request number
-                if args.json_file.isnumeric():
-                    pull_number = args.json_file
-                    pull_url = f"https://api.github.com/repos/sherlock-project/sherlock/pulls/{pull_number}"
-                    pull_request_raw = requests.get(pull_url, timeout=10).text
-                    pull_request_json = json_loads(pull_request_raw)
+            # If --json parameter is a number, interpret it as a pull request number
+            if args.json_file and args.json_file.isnumeric():
+                pull_number = args.json_file
+                pull_url = f"https://api.github.com/repos/sherlock-project/sherlock/pulls/{pull_number}"
+                pull_request_raw = requests.get(pull_url, timeout=10).text
+                pull_request_json = json_loads(pull_request_raw)
 
-                    # Check if it's a valid pull request
-                    if "message" in pull_request_json:
-                        print(f"ERROR: Pull request #{pull_number} not found.")
-                        sys.exit(1)
+                # Check if it's a valid pull request
+                if "message" in pull_request_json:
+                    print(f"ERROR: Pull request #{pull_number} not found.")
+                    sys.exit(1)
 
-                    head_commit_sha = pull_request_json["head"]["sha"]
-                    json_file_location = f"https://raw.githubusercontent.com/sherlock-project/sherlock/{head_commit_sha}/sherlock_project/resources/data.json"
+                head_commit_sha = pull_request_json["head"]["sha"]
+                json_file_location = f"https://raw.githubusercontent.com/sherlock-project/sherlock/{head_commit_sha}/sherlock_project/resources/data.json"
 
             sites = SitesInformation(
                 data_file_path=json_file_location,
                 honor_exclusions=not args.ignore_exclusions,
                 do_not_exclude=args.site_list,
             )
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - top-level: report any load failure and exit
         print(f"ERROR:  {error}")
         sys.exit(1)
 
@@ -787,9 +828,9 @@ def main():
         site_missing = []
         for site in args.site_list:
             counter = 0
-            for existing_site in site_data_all:
+            for existing_site, info in site_data_all.items():
                 if site.lower() == existing_site.lower():
-                    site_data[existing_site] = site_data_all[existing_site]
+                    site_data[existing_site] = info
                     counter += 1
             if counter == 0:
                 # Build up list of sites not supported for future error message.
@@ -810,10 +851,10 @@ def main():
     all_usernames = []
     for username in args.username:
         if check_for_parameter(username):
-            for name in multiple_usernames(username):
-                all_usernames.append(name)
+            all_usernames.extend(multiple_usernames(username))
         else:
             all_usernames.append(username)
+    graph_results = {}
     for username in all_usernames:
         results = sherlock(
             username,
@@ -823,6 +864,7 @@ def main():
             proxy=args.proxy,
             timeout=args.timeout,
         )
+        graph_results[username] = results
 
         if args.output:
             result_file = args.output
@@ -930,6 +972,9 @@ def main():
 
         print()
     query_notify.finish()
+
+    if args.graph:
+        write_graph_report(graph_results, args.graph, timeout=args.timeout, proxy=args.proxy)
 
 
 if __name__ == "__main__":

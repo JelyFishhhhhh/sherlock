@@ -1,0 +1,115 @@
+name: Detection Logic Validation
+
+# Changes to the detection logic affect every target, but Modified Target
+# Validation only runs when data.json changes. This sweeps all targets on the
+# base branch and on the PR from the same runner, and fails only on per-site
+# regressions that survive a retry (CI runners hit WAFs on many sites anyway).
+# The retry re-runs suspects on BOTH base and PR back to back: the second
+# full sweep is often rate limited by sites the first sweep already hit.
+
+on:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - "sherlock_project/sherlock.py"
+      - "sherlock_project/result.py"
+      - "sherlock_project/sites.py"
+      - "devel/compare_site_validation.py"
+      - ".github/workflows/validate_detection_logic.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: detection-logic-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  compare-base-and-head:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      BASE_DIR: /tmp/sherlock-base
+      RESULTS: /tmp/sherlock-results
+    steps:
+      - name: Checkout PR
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install Poetry
+        uses: abatilo/actions-poetry@v4
+        with:
+          poetry-version: "latest"
+
+      - name: Install dependencies
+        run: poetry install --no-interaction --with dev,ci
+
+      - name: Check out base branch alongside
+        run: |
+          git worktree add "$BASE_DIR" "${{ github.event.pull_request.base.sha }}"
+          mkdir -p "$RESULTS"
+
+      # pytest exits non-zero whenever any target fails; only the diff matters.
+      - name: Validate all targets on base
+        run: |
+          source "$(poetry env info -p)/bin/activate"
+          cd "$BASE_DIR"
+          PYTHONPATH="$BASE_DIR" pytest -q --tb no -p no:cacheprovider -m validate_targets -n 20 \
+            --junitxml="$RESULTS/base.xml" || true
+
+      - name: Validate all targets on PR
+        run: |
+          poetry run pytest -q --tb no -p no:cacheprovider -m validate_targets -n 20 \
+            --junitxml="$RESULTS/head.xml" || true
+
+      - name: Find suspected regressions
+        run: |
+          poetry run python devel/compare_site_validation.py \
+            "$RESULTS/base.xml" "$RESULTS/head.xml" \
+            --regressed-out "$RESULTS/suspected.txt" || true
+
+      # Site names are read from the file, never interpolated into the script.
+      - name: Retry suspected regressions on base and PR
+        run: |
+          if [ ! -s "$RESULTS/suspected.txt" ]; then
+            echo "No suspected regressions."
+            exit 0
+          fi
+          SUSPECTED="$(cat "$RESULTS/suspected.txt")"
+          (
+            source "$(poetry env info -p)/bin/activate"
+            cd "$BASE_DIR"
+            PYTHONPATH="$BASE_DIR" pytest -q --tb no -p no:cacheprovider -m validate_targets -n 20 \
+              --chunked-sites "$SUSPECTED" --junitxml="$RESULTS/base_retry.xml" || true
+          )
+          poetry run pytest -q --tb no -p no:cacheprovider -m validate_targets -n 20 \
+            --chunked-sites "$SUSPECTED" --junitxml="$RESULTS/retry.xml" || true
+
+      - name: Compare and summarize
+        run: |
+          RETRY_ARGS=()
+          if [ -f "$RESULTS/retry.xml" ]; then
+            RETRY_ARGS=(--retry "$RESULTS/retry.xml" --base-retry "$RESULTS/base_retry.xml")
+          fi
+          set +e
+          poetry run python devel/compare_site_validation.py \
+            "$RESULTS/base.xml" "$RESULTS/head.xml" "${RETRY_ARGS[@]}" > "$RESULTS/summary.md"
+          STATUS=$?
+          set -e
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RESULTS/summary.md"
+          exit $STATUS
+
+      - name: Upload validation results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: detection-logic-validation
+          path: /tmp/sherlock-results

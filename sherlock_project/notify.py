@@ -3,9 +3,11 @@
 This module defines the objects for notifying the caller about the
 results of queries.
 """
-from sherlock_project.result import QueryStatus
-from colorama import Fore, Style
 import webbrowser
+
+from colorama import Fore, Style
+
+from sherlock_project.result import QueryStatus
 
 # Global variable to count the number of results.
 globvar = 0
@@ -202,7 +204,9 @@ class QueryNotifyPrint(QueryNotify):
                   Fore.GREEN +
                   f" {self.result.site_name}: " +
                   Style.RESET_ALL +
-                  f"{self.result.site_url_user}")
+                  f"{self.result.site_url_user}" +
+                  (Fore.YELLOW + f" ({self.result.context})" + Style.RESET_ALL
+                   if self.result.context else ""))
             if self.browse:
                 webbrowser.open(self.result.site_url_user, 2)
 

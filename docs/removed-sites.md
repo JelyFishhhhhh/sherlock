@@ -1521,6 +1521,10 @@ As of 04.02.2023, Zoomit returns false positives. An attempt at finding a fix wa
 
 ## Facebook
 As of 04.02.2023, Facebook returns false positives because we get prompted with the login screen to view the data
+
+__2026-12-15 :__ Re-added to data.json. With browser navigation headers the logged-out page
+distinguishes missing users via `"canonicalRouteName":"comet.fbweb.CometErrorRoute"`.
+Private or deactivated profiles still look missing. The old entry is kept below for reference.
 ```json
 "Facebook": {
     "errorType": "status_code",
