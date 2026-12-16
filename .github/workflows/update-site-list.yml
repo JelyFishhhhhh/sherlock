@@ -11,6 +11,8 @@ on:
 
 jobs:
   sync-json-data:
+    # Pushes to sherlock-project's website repo; forks lack the deploy key.
+    if: github.repository == 'sherlock-project/sherlock'
     # Use the latest version of Ubuntu as the runner environment
     runs-on: ubuntu-latest
 
