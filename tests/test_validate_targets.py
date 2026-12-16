@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 
 import pytest
@@ -76,11 +77,14 @@ def false_negative_check(sites_info: dict[str, dict[str, str]], site: str) -> Qu
 def skip_if_inconclusive(sites_info: dict[str, dict[str, str]], site: str, result: QueryStatus | None = None) -> None:
     """Skip checks that cannot pass or fail meaningfully on this runner.
 
-    Sites flagged possibleFalsePositive are declared unverifiable, and a WAF
+    Sites flagged possibleFalsePositive are declared unverifiable, sites flagged
+    unverifiableFromDatacenter are skipped under CI, and a WAF
     block says nothing about the site's detection rule.
     """
     if sites_info[site].get("possibleFalsePositive"):
         pytest.skip(f"{site} is flagged possibleFalsePositive (unverifiable by design)")
+    if os.environ.get("CI") and sites_info[site].get("unverifiableFromDatacenter"):
+        pytest.skip(f"{site} answers datacenter IPs differently (unverifiable on CI)")
     if result is QueryStatus.WAF:
         pytest.skip(f"{site} was blocked by a WAF on this runner (inconclusive)")
 
