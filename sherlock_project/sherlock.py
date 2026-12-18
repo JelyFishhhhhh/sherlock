@@ -15,7 +15,7 @@ try:
     from sherlock_project.__init__ import import_error_test_var  # noqa: F401
 except ImportError:
     print("Did you run Sherlock with `python3 sherlock/sherlock.py ...`?")
-    print("This is an outdated method. Please see https://sherlockproject.xyz/installation for up to date instructions.")
+    print("This is an outdated method. Please see https://github.com/JelyFishhhhhh/sherlock#installation for up to date instructions.")
     sys.exit(1)
 
 import csv
@@ -36,7 +36,6 @@ from sherlock_project.__init__ import (
     __longname__,
     __shortname__,
     __version__,
-    forge_api_latest_release,
 )
 from sherlock_project.graph import write_graph_report
 from sherlock_project.graph_render import validate_output_path
@@ -741,21 +740,6 @@ def main():
 
     # If the user presses CTRL-C, exit gracefully without throwing errors
     signal.signal(signal.SIGINT, handler)
-
-    # Check for newer version of Sherlock. If it exists, let the user know about it
-    try:
-        latest_release_raw = requests.get(forge_api_latest_release, timeout=10).text
-        latest_release_json = json_loads(latest_release_raw)
-        latest_remote_tag = latest_release_json["tag_name"]
-
-        if latest_remote_tag[1:] != __version__:
-            print(
-                f"Update available! {__version__} --> {latest_remote_tag[1:]}"
-                f"\n{latest_release_json['html_url']}"
-            )
-
-    except (requests.RequestException, ValueError, KeyError, TypeError) as error:
-        print(f"A problem occurred while checking for an update: {error}")
 
     # Make prompts
     if args.proxy is not None:
