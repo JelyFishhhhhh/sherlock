@@ -716,11 +716,11 @@ def main():
     )
 
     parser.add_argument(
-        "--ignore-exclusions",
+        "--upstream-exclusions",
         action="store_true",
-        dest="ignore_exclusions",
+        dest="upstream_exclusions",
         default=False,
-        help="Ignore upstream exclusions (may return more false positives)",
+        help="Drop sites on the upstream sherlock-project false positive list",
     )
 
     parser.add_argument(
@@ -804,7 +804,7 @@ def main():
 
             sites = SitesInformation(
                 data_file_path=json_file_location,
-                honor_exclusions=not args.ignore_exclusions,
+                honor_exclusions=args.upstream_exclusions,
                 do_not_exclude=args.site_list,
             )
     except Exception as error:  # noqa: BLE001 - top-level: report any load failure and exit

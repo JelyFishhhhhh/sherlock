@@ -80,7 +80,7 @@ class SitesInformation:
     def __init__(
             self,
             data_file_path: str | None = None,
-            honor_exclusions: bool = True,
+            honor_exclusions: bool = False,
             do_not_exclude: list[str] | None = None,
         ):
         """Create Sites Information Object.
