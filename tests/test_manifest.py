@@ -45,3 +45,15 @@ def test_validate_manifest_against_remote_schema(remote_schema):
 ])
 def test_site_list_iterability (sites_info, target_name, target_expected_err_type):
     assert sites_info[target_name]['errorType'] == target_expected_err_type
+
+
+def test_upstream_exclusions_are_opt_in(monkeypatch):
+    """The upstream exclusion list hides sites the fork verifies (e.g. GitHub); never fetched by default."""
+    from sherlock_project import sites
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("exclusion list fetched without opt-in")
+
+    monkeypatch.setattr(sites.requests, "get", no_network)
+    data_path = os.path.join(os.path.dirname(__file__), '../sherlock_project/resources/data.json')
+    assert "GitHub" in sites.SitesInformation(data_file_path=data_path).sites
