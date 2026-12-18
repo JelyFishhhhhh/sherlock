@@ -414,8 +414,7 @@ def alias_sources(persons: list) -> dict:
     For samples written before alias_sources was recorded; same rule as sampling.
     """
     from sherlock_project.sites import SitesInformation
-    sites = SitesInformation(os.path.join(ROOT, "sherlock_project", "resources", "data.json"),
-                             honor_exclusions=False)
+    sites = SitesInformation(os.path.join(ROOT, "sherlock_project", "resources", "data.json"))
     patterns = site_url_patterns({site.name: site.information for site in sites})
     sources: dict = {}
     _relabel_pool([tuple(p) for p in persons if len(p) > 1], patterns, {}, sources)
@@ -425,8 +424,7 @@ def alias_sources(persons: list) -> dict:
 def sample_github(out: str, n: int, labelled: int, seed: int, pool_file: str | None = None,
                   max_calls: int = MAX_DETAIL_CALLS) -> None:
     from sherlock_project.sites import SitesInformation
-    sites = SitesInformation(os.path.join(ROOT, "sherlock_project", "resources", "data.json"),
-                             honor_exclusions=False)
+    sites = SitesInformation(os.path.join(ROOT, "sherlock_project", "resources", "data.json"))
     patterns = site_url_patterns({site.name: site.information for site in sites})
     rng = random.Random(seed)
     tally: dict = {}
@@ -524,8 +522,7 @@ def _dump(path: str, data) -> None:
 
 def load_site_data() -> dict:
     from sherlock_project.sites import SitesInformation
-    sites = SitesInformation(os.path.join(ROOT, "sherlock_project", "resources", "data.json"),
-                             honor_exclusions=False)
+    sites = SitesInformation(os.path.join(ROOT, "sherlock_project", "resources", "data.json"))
     sites.remove_nsfw_sites()
     return {site.name: site.information for site in sites}
 

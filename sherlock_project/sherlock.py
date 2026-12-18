@@ -715,14 +715,6 @@ def main():
     )
 
     parser.add_argument(
-        "--upstream-exclusions",
-        action="store_true",
-        dest="upstream_exclusions",
-        default=False,
-        help="Drop sites on the upstream sherlock-project false positive list",
-    )
-
-    parser.add_argument(
         "--graph",
         metavar="OUTPUT.html",
         default=None,
@@ -767,7 +759,6 @@ def main():
         if args.local:
             sites = SitesInformation(
                 os.path.join(os.path.dirname(__file__), "resources/data.json"),
-                honor_exclusions=False,
             )
         else:
             json_file_location = args.json_file
@@ -786,11 +777,7 @@ def main():
                 head_commit_sha = pull_request_json["head"]["sha"]
                 json_file_location = f"https://raw.githubusercontent.com/JelyFishhhhhh/sherlock/{head_commit_sha}/sherlock_project/resources/data.json"
 
-            sites = SitesInformation(
-                data_file_path=json_file_location,
-                honor_exclusions=args.upstream_exclusions,
-                do_not_exclude=args.site_list,
-            )
+            sites = SitesInformation(data_file_path=json_file_location)
     except Exception as error:  # noqa: BLE001 - top-level: report any load failure and exit
         print(f"ERROR:  {error}")
         sys.exit(1)

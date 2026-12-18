@@ -18,7 +18,7 @@ usage: sherlock [-h] [--version] [--verbose] [--folderoutput FOLDEROUTPUT]
                 [--output OUTPUT] [--csv] [--xlsx] [--site SITE_NAME]
                 [--proxy PROXY_URL] [--dump-response] [--json JSON_FILE]
                 [--timeout TIMEOUT] [--print-all] [--print-found] [--no-color]
-                [--browse] [--local] [--nsfw] [--txt] [--upstream-exclusions]
+                [--browse] [--local] [--nsfw] [--txt]
                 USERNAMES [USERNAMES ...]
 ```
 

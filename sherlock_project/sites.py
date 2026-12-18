@@ -11,7 +11,6 @@ import secrets
 import requests
 
 MANIFEST_URL = "https://raw.githubusercontent.com/JelyFishhhhhh/sherlock/master/sherlock_project/resources/data.json"
-EXCLUSIONS_URL = "https://raw.githubusercontent.com/sherlock-project/sherlock/refs/heads/exclusions/false_positive_exclusions.txt"
 
 class SiteInformation:
     def __init__(self, name, url_home, url_username_format, username_claimed,
@@ -80,8 +79,6 @@ class SitesInformation:
     def __init__(
             self,
             data_file_path: str | None = None,
-            honor_exclusions: bool = False,
-            do_not_exclude: list[str] | None = None,
         ):
         """Create Sites Information Object.
 
@@ -159,28 +156,6 @@ class SitesInformation:
                                         )
 
         site_data.pop('$schema', None)
-
-        if honor_exclusions:
-            try:
-                response = requests.get(url=EXCLUSIONS_URL, timeout=10)
-                if response.status_code == 200:
-                    exclusions = response.text.splitlines()
-                    exclusions = [exclusion.strip() for exclusion in exclusions]
-
-                    for site in do_not_exclude or []:
-                        if site in exclusions:
-                            exclusions.remove(site)
-
-                    for exclusion in exclusions:
-                        try:
-                            site_data.pop(exclusion, None)
-                        except KeyError:
-                            pass
-
-            except requests.RequestException:
-                # If there was any problem loading the exclusions, just continue without them
-                print("Warning: Could not load exclusions, continuing without them.")
-                honor_exclusions = False
 
         self.sites = {}
 
