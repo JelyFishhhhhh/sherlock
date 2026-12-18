@@ -35,12 +35,12 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Security"
 ]
-homepage = "https://sherlockproject.xyz/"
-repository = "https://github.com/sherlock-project/sherlock"
+homepage = "https://github.com/JelyFishhhhhh/sherlock"
+repository = "https://github.com/JelyFishhhhhh/sherlock"
 
 
 [tool.poetry.urls]
-"Bug Tracker" = "https://github.com/sherlock-project/sherlock/issues"
+"Bug Tracker" = "https://github.com/JelyFishhhhhh/sherlock/issues"
 
 [tool.poetry.dependencies]
 python = "^3.9"
