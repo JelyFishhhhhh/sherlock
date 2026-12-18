@@ -613,6 +613,30 @@ def test_estimate_u_is_an_upper_bound_and_skips_missing(monkeypatch):
     assert u["partly"] == calib.cp_upper(2, 2) == 1.0  # Only the 2 observed pairs count.
 
 
+def test_social_account_urls_become_aliases_only_for_checked_sites(monkeypatch):
+    calib = _calibration_module(monkeypatch)
+    patterns = calib.site_url_patterns({
+        "Twitter": {"url": "https://x.com/{}"},
+        "Instagram": {"url": "https://www.instagram.com/{}/"},
+        "Itch.io": {"url": "https://{}.itch.io/"},
+        "Anything": {"url": "https://{}"},  # No literal host: never used.
+    })
+    user = {"login": "octo_cat", "twitter_username": "Octo_Cat"}
+    social = [{"provider": "twitter", "url": "https://twitter.com/octo_alt"},
+              {"provider": "instagram", "url": "https://instagram.com/octo.cat?hl=en"},
+              {"provider": "generic", "url": "https://octoart.itch.io"},
+              {"provider": "generic", "url": "https://example.com/octo_other"},
+              {"provider": "facebook", "url": "https://www.facebook.com/profile.php?id=1"}]
+
+    aliases = calib.social_aliases(user, social, patterns)
+
+    # Same login in another case is not an alias; "octo.cat" fails USERNAME_RE;
+    # example.com and facebook.com are not checked sites here.
+    assert aliases == [("octo_alt", "Twitter"), ("octoart", "Itch.io")]
+    assert calib.username_from_url("https://www.instagram.com/octo_cat2/", patterns) == (
+        "Instagram", "octo_cat2")
+
+
 def test_calibration_constants_block_round_trips(tmp_path, monkeypatch):
     calib = _calibration_module(monkeypatch)
     target = tmp_path / "g.py"

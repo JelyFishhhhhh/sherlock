@@ -1,182 +1,182 @@
 {
   "model": "Fellegi-Sunter; u from cross-person pairs; m and lambda by EM (u fixed, groups within/alias); one-sided 95% Clopper-Pearson bounds",
-  "date": "2026-12-15",
+  "date": "2026-12-17",
   "timeout": 15,
   "seed": 1969,
   "sampling": {
-    "procedure": "gh api /users?since=<uniform 1..190000000>&per_page=100 at 30 offsets, shuffled; kept type=User, not a bot, login ^[A-Za-z0-9_-]{4,39}$, public_repos>=1, followers<=500; twitter_username != login => labelled 2-alias person (first 20); remainder single-alias; pooled with the previous run's 16 single-alias handles (3 distinct claimed usernames from data.json + 13 public developer handles) for power on rare kinds",
-    "seed": 1969,
-    "persons": 68,
-    "labelled_persons": 12,
-    "usernames_file_sha256": "960fbf660cd0b712a04aced82049c21e02c390220308b6357ddb1e260aa91ed9",
+    "procedure": "gh api /users?since=<uniform 1..190000000>&per_page=100 in batches of 30 random offsets, each batch shuffled; kept type=User, not a bot, login ^[A-Za-z0-9_-]{4,39}$, public_repos>=1, followers<=500; aliases = twitter_username plus GET /users/{login}/social_accounts URLs matching a data.json profile URL template, username ^[A-Za-z0-9_-]{4,39}$, != login (case-insensitive), at most 4 aliases per person; a person with >= 1 alias is labelled (until 64 labelled), otherwise single-alias (until 0 persons); the pooled previous sample is carried over with the same alias rule applied to its persons that pass the filters",
+    "seed": 2026,
+    "persons": 119,
+    "labelled_persons": 64,
+    "usernames_file_sha256": "1c1880b3c7f2dbf3cf0c1cefaedde3dd707f90c4a51e3fcb8126d147c067c6da",
     "note": "usernames of private individuals are kept out of the repo"
   },
   "accounts": {
-    "claimed": 2005,
-    "trusted": 1208
+    "claimed": 4001,
+    "trusted": 2095
   },
   "pairs": {
-    "within": 21378,
-    "alias": 500,
-    "cross": 61018
+    "within": 27641,
+    "alias": 5200,
+    "cross": 72251
   },
   "em": {
     "lambda": {
-      "within": 0.1064979049931999,
-      "alias": 0.06445756437114904
+      "within": 0.10311176757347676,
+      "alias": 0.037619135288888314
     },
-    "lambda_within_lower": 0.10304393986638694,
-    "loglik": -5486.8287996827385,
-    "iterations": 270,
+    "lambda_within_lower": 0.10011593687376319,
+    "loglik": -7440.804850910254,
+    "iterations": 330,
     "converged": true,
-    "best_start_lambda": 0.01,
+    "best_start_lambda": 0.05,
     "group_mass": {
       "within": {
-        "matches": 2276.7122129446275,
-        "pairs": 21378
+        "matches": 2850.112367498471,
+        "pairs": 27641
       },
       "alias": {
-        "matches": 32.22878218557452,
-        "pairs": 500
+        "matches": 195.61950350221923,
+        "pairs": 5200
       }
     }
   },
   "weights": {
     "link": {
-      "m_lo": 0.03165029316979766,
-      "u_hi": 0.0001722862103491366,
-      "m_point": 0.03796985786360907,
-      "m_effective_agree": 87.67016140055387,
-      "m_effective_n": 2308.9409951302023,
-      "u_agree": 5,
-      "u_n": 61018,
-      "w_bits": 7.521267818837974
+      "m_lo": 0.040356069980954395,
+      "u_hi": 8.713521558915928e-05,
+      "m_point": 0.04646839954705916,
+      "m_effective_agree": 141.53028549487215,
+      "m_effective_n": 3045.7318710006907,
+      "u_agree": 2,
+      "u_n": 72251,
+      "w_bits": 8.855314071034874
     },
     "via_site": {
-      "m_lo": 0.025810877422582208,
-      "u_hi": 0.00012706667713153087,
-      "m_point": 0.031566620083697094,
-      "m_effective_agree": 72.88546318894859,
-      "m_effective_n": 2308.9409951302023,
+      "m_lo": 0.019830886896348654,
+      "u_hi": 0.00010731202974029384,
+      "m_point": 0.024235723018469393,
+      "m_effective_agree": 73.81551401409729,
+      "m_effective_n": 3045.7318710006907,
       "u_agree": 3,
-      "u_n": 61018,
-      "w_bits": 7.666249638097966
+      "u_n": 72251,
+      "w_bits": 7.529793578300771
     },
     "shared_link": {
-      "m_lo": 0.03159454470321431,
-      "u_hi": 4.9094672648942284e-05,
-      "m_point": 0.037909010697958,
-      "m_effective_agree": 87.52966888534462,
-      "m_effective_n": 2308.9409951302023,
+      "m_lo": 0.02570276269450955,
+      "u_hi": 4.146198902071907e-05,
+      "m_point": 0.030668197322376356,
+      "m_effective_agree": 93.40710601089971,
+      "m_effective_n": 3045.7318710006907,
       "u_agree": 0,
-      "u_n": 61018,
-      "w_bits": 9.329893276895188
+      "u_n": 72251,
+      "w_bits": 9.275918395058946
     },
     "avatar": {
-      "m_lo": 0.0033285023666818556,
-      "u_hi": 0.00010317565320279448,
-      "m_point": 0.0056238523940405375,
-      "m_effective_agree": 12.98514334316133,
-      "m_effective_n": 2308.9409951302023,
-      "u_agree": 2,
-      "u_n": 61018,
-      "w_bits": 5.011698716906072
+      "m_lo": 0.004132918178258232,
+      "u_hi": 0.00010731202974029384,
+      "m_point": 0.006292608099437979,
+      "m_effective_agree": 19.165597040175335,
+      "m_effective_n": 3045.7318710006907,
+      "u_agree": 3,
+      "u_n": 72251,
+      "w_bits": 5.267277084920459
     },
     "name": {
-      "m_lo": 0.37771552790475693,
-      "u_hi": 4.9094672648942284e-05,
-      "m_point": 0.39455683511421846,
-      "m_effective_agree": 911.0084515040468,
-      "m_effective_n": 2308.9409951302023,
+      "m_lo": 0.31746613815581526,
+      "u_hi": 4.146198902071907e-05,
+      "m_point": 0.33153724743373225,
+      "m_effective_agree": 1009.7735609327603,
+      "m_effective_n": 3045.7318710006907,
       "u_agree": 0,
-      "u_n": 61018,
-      "w_bits": 12.909445990209468
+      "u_n": 72251,
+      "w_bits": 12.902525770381589
     },
     "same_site": {
-      "m_lo": 3.111507638930571e-61,
-      "u_hi": 0.02746122529760131,
-      "m_point": 1e-09,
-      "m_effective_agree": 2.7091715088649086e-08,
-      "m_effective_n": 32.22878218557452,
-      "u_agree": 1609,
-      "u_n": 61018,
+      "m_lo": 0.0025800611512797654,
+      "u_hi": 0.043198361693571774,
+      "m_point": 0.012005877911868702,
+      "m_effective_agree": 2.348583876228016,
+      "m_effective_n": 195.61950350221923,
+      "u_agree": 3031,
+      "u_n": 72251,
       "w_bits": 0.0
     }
   },
   "jackknife": {
     "lambda_within": {
-      "estimate": 0.1064979049931999,
-      "jackknife_se": 0.01715800414857456,
+      "estimate": 0.10311176757347676,
+      "jackknife_se": 0.012033626016955828,
       "interval95": [
-        0.07286821686199377,
-        0.14012759312440604
+        0.07952586058024333,
+        0.1266976745667102
       ]
     },
     "lambda_alias": {
-      "estimate": 0.06445756437114904,
-      "jackknife_se": 0.032255682457538015,
+      "estimate": 0.037619135288888314,
+      "jackknife_se": 0.01065308347064483,
       "interval95": [
-        0.0012364267543745339,
-        0.12767870198792353
+        0.01673909168642445,
+        0.05849917889135218
       ]
     },
     "m_link": {
-      "estimate": 0.03796985786360907,
-      "jackknife_se": 0.010402111838900621,
+      "estimate": 0.04646839954705916,
+      "jackknife_se": 0.010996436666735283,
       "interval95": [
-        0.01758171865936385,
-        0.058357997067854286
+        0.02491538368025801,
+        0.06802141541386031
       ]
     },
     "m_via_site": {
-      "estimate": 0.031566620083697094,
-      "jackknife_se": 0.016562070778893587,
+      "estimate": 0.024235723018469393,
+      "jackknife_se": 0.013078845689511611,
       "interval95": [
-        -0.0008950386429343316,
-        0.06402827881032852
+        -0.001398814532973365,
+        0.04987026056991215
       ]
     },
     "m_shared_link": {
-      "estimate": 0.037909010697958,
-      "jackknife_se": 0.018196684237149142,
+      "estimate": 0.030668197322376356,
+      "jackknife_se": 0.014584875818553743,
       "interval95": [
-        0.002243509593145683,
-        0.0735745118027703
+        0.00208184071801102,
+        0.05925455392674169
       ]
     },
     "m_avatar": {
-      "estimate": 0.0056238523940405375,
-      "jackknife_se": 0.0015635167861877133,
+      "estimate": 0.006292608099437979,
+      "jackknife_se": 0.001906931912877741,
       "interval95": [
-        0.0025593594931126195,
-        0.008688345294968456
+        0.0025550215501976064,
+        0.01003019464867835
       ]
     },
     "m_name": {
-      "estimate": 0.39455683511421846,
-      "jackknife_se": 0.0522334879667657,
+      "estimate": 0.33153724743373225,
+      "jackknife_se": 0.05539030590487751,
       "interval95": [
-        0.2921791986993577,
-        0.4969344715290792
+        0.22297224786017233,
+        0.44010224700729217
       ]
     },
     "m_same_site": {
-      "estimate": 1e-09,
-      "jackknife_se": 0.020527263668000402,
+      "estimate": 0.012005877911868702,
+      "jackknife_se": 0.01266802042975631,
       "interval95": [
-        -0.040233435789280785,
-        0.04023343778928078
+        -0.012823442130453668,
+        0.03683519795419107
       ]
     }
   },
   "held_out_check": {
-    "train_persons": 34,
-    "test_persons": 34,
-    "test_alias_pairs": 304,
-    "test_cross_pairs": 16558,
-    "auc": 0.5081934873268447,
-    "alias_pairs_with_evidence": 5,
-    "cross_pairs_with_evidence": 1
+    "train_persons": 60,
+    "test_persons": 59,
+    "test_alias_pairs": 2232,
+    "test_cross_pairs": 15263,
+    "auc": 0.5080645161290323,
+    "alias_pairs_with_evidence": 36,
+    "cross_pairs_with_evidence": 0
   },
   "false_positive_rates": {
     "flagged": {
@@ -194,6 +194,6 @@
       "upper": 0.00980056900429832
     }
   },
-  "prior_claimed": 0.3210045791984702,
+  "prior_claimed": 0.31641102520892533,
   "prior_low_confidence": 0.0
 }

@@ -15,9 +15,12 @@ Pearson 1934; the "rule of three", Hanley & Lippman-Hand 1983, is its
 zero-event approximation):
 
 1. sample-github: ordinary GitHub users (random /users?since= offsets, type
-   User, >= 1 public repo, <= MAX_FOLLOWERS followers, no bots). A user whose
-   profile names a twitter_username different from the login is a labelled
-   person with two aliases. Written to a JSON file (not to the repo).
+   User, >= 1 public repo, <= MAX_FOLLOWERS followers, no bots). The user's own
+   twitter_username and GET /users/{login}/social_accounts links whose URL
+   matches a data.json profile template give extra usernames; a user with any
+   that differ from the login is a labelled multi-alias person. --pool carries
+   a previous sample over (same alias rule). Written to a JSON file (not to the
+   repo); GitHub calls back off on 403 / 429 and wait for the rate-limit reset.
 2. Each person's aliases are scanned with sherlock() (--local data, NSFW
    excluded) and profiles / one-hop pages fetched with the graph code, all
    cached in --cache-dir.
@@ -44,7 +47,7 @@ zero-event approximation):
 
 Usage:
 
-    python devel/calibrate_graph_weights.py sample-github --out users.json
+    python devel/calibrate_graph_weights.py sample-github --out users.json [--pool old.json]
     python devel/calibrate_graph_weights.py calibrate --cache-dir DIR --usernames-file users.json
 """
 from __future__ import annotations
@@ -83,9 +86,13 @@ MAX_CROSS_PERSON_PAIRS = 800
 MAX_GITHUB_ID = 190_000_000
 MAX_FOLLOWERS = 500
 GITHUB_PAGES = 30
-MAX_DETAIL_CALLS = 2500
+MAX_DETAIL_CALLS = 2500  # GitHub API calls per sample-github run (--max-calls).
 DETAIL_CHUNK = 40
 GH_WORKERS = 8
+GH_MAX_RETRIES = 6
+GH_BACKOFF_SECONDS = 15
+MAX_ALIASES = 4  # Usernames per person (login + up to 3 linked accounts).
+SOCIAL_HOST_ALIASES = {"twitter.com": "x.com"}  # Old hosts still used in profile links.
 MIN_VERDICT_RATIO = 0.5  # Below this a scan is treated as a network failure.
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{4,39}$")
 
@@ -252,17 +259,60 @@ def conservative_weights(em: EMResult, cross: dict, kinds: tuple) -> dict:
 
 # --- GitHub sampling --------------------------------------------------------
 
+class GitHubNotFound(RuntimeError):
+    """404: deleted, suspended or renamed account."""
+
+
+def _sleep_until_reset() -> None:
+    try:
+        core = json.loads(subprocess.run(["gh", "api", "/rate_limit"], capture_output=True,
+                                         text=True, check=True, timeout=60).stdout)
+        reset = core["resources"]["core"]["reset"]
+    except (subprocess.SubprocessError, json.JSONDecodeError, KeyError):
+        reset = time.time() + 60
+    wait = max(5.0, reset - time.time() + 5)
+    print(f"  rate limited: sleeping {wait:.0f}s", flush=True)
+    time.sleep(wait)
+
+
 def _gh(path: str):
-    output = subprocess.run(["gh", "api", path], capture_output=True, text=True,
-                            check=True, timeout=60).stdout
-    return json.loads(output)
+    """gh api GET with back-off on 403 / 429 / 5xx; raises GitHubNotFound on 404."""
+    for attempt in range(GH_MAX_RETRIES):
+        proc = subprocess.run(["gh", "api", path], capture_output=True, text=True,
+                              check=False, timeout=60)
+        if proc.returncode == 0:
+            return json.loads(proc.stdout)
+        error = proc.stderr + proc.stdout
+        if "HTTP 404" in error:
+            raise GitHubNotFound(path)
+        if "rate limit" in error.lower() and "secondary" not in error.lower():
+            _sleep_until_reset()
+        elif any(f"HTTP {code}" in error for code in (403, 429, 500, 502, 503, 504)):
+            time.sleep(GH_BACKOFF_SECONDS * 2 ** attempt)
+        else:
+            raise subprocess.CalledProcessError(proc.returncode, ["gh", "api", path], error)
+    raise subprocess.SubprocessError(f"gh api {path}: still failing after {GH_MAX_RETRIES} tries")
+
+
+def _gh_remaining() -> int:
+    try:
+        return int(_gh("/rate_limit")["resources"]["core"]["remaining"])
+    except (subprocess.SubprocessError, KeyError, ValueError):
+        return 0
 
 
 def _gh_user(login: str) -> dict | None:
     try:
         return _gh(f"/users/{login}")
-    except (subprocess.SubprocessError, json.JSONDecodeError):
+    except (GitHubNotFound, subprocess.SubprocessError, json.JSONDecodeError):
         return None
+
+
+def _gh_social(login: str) -> list:
+    try:
+        return _gh(f"/users/{login}/social_accounts")
+    except (GitHubNotFound, subprocess.SubprocessError, json.JSONDecodeError):
+        return []
 
 
 def _eligible(user: dict) -> bool:
@@ -272,39 +322,155 @@ def _eligible(user: dict) -> bool:
             and (user.get("followers") or 0) <= MAX_FOLLOWERS)
 
 
-def sample_github(out: str, n: int, labelled: int, seed: int) -> None:
+def site_url_patterns(site_data: dict) -> list:
+    """(site, regex) per data.json profile URL template; the regex captures the username."""
+    patterns = []
+    for name, info in site_data.items():
+        template = (info.get("url") or "").strip()
+        scheme = re.match(r"^https?://", template)
+        if not scheme or template.count("{}") != 1:
+            continue
+        rest = template[scheme.end():].rstrip("/")
+        rest = rest.removeprefix("www.")
+        if not re.sub(r"[./]", "", rest.replace("{}", "")):
+            continue  # No literal host: would match any URL.
+        in_host = "{}" in rest.split("/", 1)[0]
+        body = re.escape(rest).replace(re.escape("{}"), r"([^/?#.]+)" if in_host else r"([^/?#]+)")
+        patterns.append((name, re.compile(
+            rf"^https?://(?:www\.|m\.|mobile\.)?{body}/?(?:[?#].*)?$", re.IGNORECASE)))
+    return patterns
+
+
+def username_from_url(url: str, patterns: list) -> tuple | None:
+    """(site, username) for a profile URL of a site sherlock checks, else None."""
+    url = (url or "").strip()
+    for host, canonical in SOCIAL_HOST_ALIASES.items():
+        url = re.sub(rf"^(https?://)(?:www\.)?{re.escape(host)}(?=/)", rf"\g<1>{canonical}",
+                     url, flags=re.IGNORECASE)
+    for site, regex in patterns:
+        match = regex.match(url)
+        if match and USERNAME_RE.match(match.group(1)):
+            return site, match.group(1)
+    return None
+
+
+def social_aliases(user: dict, social: list, patterns: list) -> list:
+    """Usernames the user links from their own profile, other than the login.
+
+    Sources: twitter_username, and GET /users/{login}/social_accounts URLs that
+    match a profile URL template of a site sherlock checks. Case-insensitive
+    duplicates and implausible usernames are dropped; at most MAX_ALIASES - 1.
+    """
+    login = user["login"]
+    found = [((user.get("twitter_username") or "").strip(), "Twitter")]
+    for account in social or []:
+        parsed = username_from_url(account.get("url", ""), patterns)
+        if parsed:
+            found.append((parsed[1], parsed[0]))
+    seen, aliases = {login.lower()}, []
+    for name, site in found:
+        if name and USERNAME_RE.match(name) and name.lower() not in seen:
+            seen.add(name.lower())
+            aliases.append((name, site))
+    return aliases[:MAX_ALIASES - 1]
+
+
+def _lookup(login: str, patterns: list):
+    """(eligible user or None, aliases, GitHub calls used)."""
+    user = _gh_user(login)
+    if user is None or not _eligible(user):
+        return None, [], 1
+    return user, social_aliases(user, _gh_social(login), patterns), 2
+
+
+def _relabel_pool(pool: list, patterns: list, tally: dict) -> list:
+    """Apply the alias rule to pooled persons; persons that fail the filters stay as they were."""
+    with ThreadPoolExecutor(max_workers=GH_WORKERS) as pool_exec:
+        looked_up = list(pool_exec.map(lambda p: _lookup(p[0], patterns), pool))
+    persons = []
+    for person, (user, aliases, _) in zip(pool, looked_up):
+        if user is None:
+            persons.append(list(person))
+            continue
+        known = {a.lower() for a in person}
+        extra = [name for name, site in aliases if name.lower() not in known]
+        for name, site in aliases:
+            if name.lower() not in known:
+                tally[site] = tally.get(site, 0) + 1
+        persons.append((list(person) + extra)[:MAX_ALIASES])
+    return persons
+
+
+def sample_github(out: str, n: int, labelled: int, seed: int, pool_file: str | None = None,
+                  max_calls: int = MAX_DETAIL_CALLS) -> None:
+    from sherlock_project.sites import SitesInformation
+    sites = SitesInformation(os.path.join(ROOT, "sherlock_project", "resources", "data.json"),
+                             honor_exclusions=False)
+    patterns = site_url_patterns({site.name: site.information for site in sites})
     rng = random.Random(seed)
-    candidates = []
-    for _ in range(GITHUB_PAGES):
-        since = rng.randrange(1, MAX_GITHUB_ID)
-        candidates += [u["login"] for u in _gh(f"/users?since={since}&per_page=100")
-                       if u.get("type") == "User"]
-    rng.shuffle(candidates)
-    pairs, singles, calls = [], [], 0
-    for chunk_start in range(0, min(len(candidates), MAX_DETAIL_CALLS), DETAIL_CHUNK):
-        if len(pairs) >= labelled and len(pairs) + len(singles) >= n:
-            break
-        chunk = candidates[chunk_start:chunk_start + DETAIL_CHUNK]
-        with ThreadPoolExecutor(max_workers=GH_WORKERS) as pool:
-            details = list(pool.map(_gh_user, chunk))  # In candidate order: deterministic.
-        calls += len(chunk)
-        for user in details:
-            if user is None or not _eligible(user):
-                continue  # Deleted / suspended (404) or filtered out.
-            login, twitter = user["login"], (user.get("twitter_username") or "").strip()
-            if twitter and twitter.lower() != login.lower() and USERNAME_RE.match(twitter):
-                if len(pairs) < labelled:
-                    pairs.append([login, twitter])
-            elif len(pairs) + len(singles) < n - max(0, labelled - len(pairs)):
-                singles.append([login])
+    tally: dict = {}
+    pool, pool_meta = [], None
+    if pool_file:
+        with open(pool_file, "rb") as f:
+            raw = f.read()
+        previous = json.loads(raw)
+        pool = _relabel_pool([tuple(p) for p in previous["persons"]], patterns, tally)
+        pool_meta = {"procedure": previous.get("procedure"), "seed": previous.get("seed"),
+                     "persons": len(pool), "sha256": hashlib.sha256(raw).hexdigest()}
+    taken = {a.lower() for p in pool for a in p}
+    pairs = [p for p in pool if len(p) > 1]
+    singles = [p for p in pool if len(p) == 1]
+    pages = candidates = calls = 0
+    while calls < max_calls and not (len(pairs) >= labelled and len(pairs) + len(singles) >= n):
+        batch = []
+        for _ in range(GITHUB_PAGES):
+            since = rng.randrange(1, MAX_GITHUB_ID)
+            batch += [u["login"] for u in _gh(f"/users?since={since}&per_page=100")
+                      if u.get("type") == "User" and u["login"].lower() not in taken]
+            pages += 1
+        rng.shuffle(batch)
+        candidates += len(batch)
+        for chunk_start in range(0, len(batch), DETAIL_CHUNK):
+            if calls >= max_calls or (len(pairs) >= labelled and len(pairs) + len(singles) >= n):
+                break
+            if _gh_remaining() < 3 * DETAIL_CHUNK:
+                _sleep_until_reset()
+            chunk = batch[chunk_start:chunk_start + DETAIL_CHUNK]
+            with ThreadPoolExecutor(max_workers=GH_WORKERS) as pool_exec:
+                looked_up = list(pool_exec.map(lambda login: _lookup(login, patterns), chunk))
+            for user, aliases, used in looked_up:  # In candidate order: deterministic.
+                calls += used
+                if user is None or user["login"].lower() in taken:
+                    continue  # Deleted / suspended (404), filtered out or already sampled.
+                person = [user["login"]] + [name for name, _ in aliases]
+                if any(a.lower() in taken for a in person):
+                    continue  # Overlaps a person already in the sample.
+                if aliases and len(pairs) < labelled:
+                    pairs.append(person)
+                elif not aliases and len(pairs) + len(singles) < n - max(0, labelled - len(pairs)):
+                    singles.append(person)
+                else:
+                    continue
+                taken.update(a.lower() for a in person)
+                for _, site in aliases:
+                    tally[site] = tally.get(site, 0) + 1
+            print(f"  {calls} calls: {len(pairs)} labelled, {len(singles)} single", flush=True)
     persons = pairs + singles
-    report = {"procedure": (f"gh api /users?since=<uniform 1..{MAX_GITHUB_ID}>&per_page=100 at "
-                            f"{GITHUB_PAGES} offsets, shuffled; kept type=User, not a bot, "
-                            f"login {USERNAME_RE.pattern}, public_repos>=1, followers<="
-                            f"{MAX_FOLLOWERS}; twitter_username != login => labelled 2-alias "
-                            f"person (first {labelled}); remainder single-alias"),
-              "seed": seed, "candidates": len(candidates), "detail_calls": calls,
-              "persons": persons}
+    report = {"procedure": (f"gh api /users?since=<uniform 1..{MAX_GITHUB_ID}>&per_page=100 in "
+                            f"batches of {GITHUB_PAGES} random offsets, each batch shuffled; kept "
+                            f"type=User, not a bot, login {USERNAME_RE.pattern}, public_repos>=1, "
+                            f"followers<={MAX_FOLLOWERS}; aliases = twitter_username plus "
+                            f"GET /users/{{login}}/social_accounts URLs matching a data.json "
+                            f"profile URL template, username {USERNAME_RE.pattern}, != login "
+                            f"(case-insensitive), at most {MAX_ALIASES} aliases per person; "
+                            f"a person with >= 1 alias is labelled (until {labelled} labelled), "
+                            f"otherwise single-alias (until {n} persons)"
+                            + ("; the pooled previous sample is carried over with the same "
+                               "alias rule applied to its persons that pass the filters"
+                               if pool_meta else "")),
+              "seed": seed, "pages": pages, "candidates": candidates, "github_calls": calls,
+              "alias_sites": dict(sorted(tally.items(), key=lambda kv: -kv[1])),
+              "pool": pool_meta, "persons": persons}
     with open(out, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
     print(f"[*] {len(pairs)} labelled + {len(singles)} single persons -> {out}")
@@ -641,6 +807,9 @@ def parse_args(argv: list | None = None) -> argparse.Namespace:
     sample.add_argument("-n", type=int, default=60, help="Persons in total (default 60).")
     sample.add_argument("--labelled", type=int, default=20, help="Two-alias persons wanted.")
     sample.add_argument("--seed", type=int, default=1969)
+    sample.add_argument("--pool", help="Previous usernames file to carry over (and relabel).")
+    sample.add_argument("--max-calls", type=int, default=MAX_DETAIL_CALLS,
+                        help="GitHub API call budget for user lookups.")
     run = sub.add_parser("calibrate", help="Scan, fit and write the constants.")
     run.add_argument("--cache-dir", required=True, help="Where scans / profiles are cached.")
     run.add_argument("--usernames-file", required=True, help="Output of sample-github.")
@@ -654,7 +823,7 @@ def parse_args(argv: list | None = None) -> argparse.Namespace:
 def main(argv: list | None = None) -> None:
     args = parse_args(argv)
     if args.command == "sample-github":
-        sample_github(args.out, args.n, args.labelled, args.seed)
+        sample_github(args.out, args.n, args.labelled, args.seed, args.pool, args.max_calls)
     else:
         calibrate(args)
 
