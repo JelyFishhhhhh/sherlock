@@ -766,3 +766,20 @@ def test_zero_weight_evidence_is_not_shown(monkeypatch):
     assert [e.kind for e in graph.find_evidence([a, b], {})] == ["same_site"]  # Still observed.
     assert [e for e in result["edges"] if e["kind"] == "evidence"] == []
     assert {n["score"] for n in result["nodes"] if n["type"] == "account"} == {round(graph.PRIOR_CLAIMED, 3)}
+
+
+def test_known_matches_pair_github_with_linked_profile_and_mask_link(monkeypatch):
+    calib = _calibration_module(monkeypatch)
+    github = _account("GitHub", "https://github.com/octo", ("octo",))
+    linkedin = _account("LinkedIn", "https://linkedin.com/in/octo-cat", ("octo-cat",))
+    other = _account("Twitter", "https://x.com/octo-cat", ("octo-cat",))
+    pairs = calib._known_pairs([github, linkedin, other], "octo", {"octo-cat": "LinkedIn"})
+    # Only the profile the login linked counts, not every account of the alias.
+    assert pairs == [(github, linkedin)]
+    assert calib._known_pairs([linkedin], "octo", {"octo-cat": "LinkedIn"}) == []
+
+    link_only = (1,) + (0,) * (len(calib.KINDS) - 1)
+    masked = calib._without({link_only: 3}, "link")
+    assert masked == {(None,) + (0,) * (len(calib.KINDS) - 1): 3}
+    weights = {k: {"w_bits": 8.0} for k in calib.KINDS}
+    assert calib._score(next(iter(masked)), weights) == 0

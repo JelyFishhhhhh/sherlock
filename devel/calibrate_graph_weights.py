@@ -383,8 +383,11 @@ def _lookup(login: str, patterns: list):
     return user, social_aliases(user, _gh_social(login), patterns), 2
 
 
-def _relabel_pool(pool: list, patterns: list, tally: dict) -> list:
-    """Apply the alias rule to pooled persons; persons that fail the filters stay as they were."""
+def _relabel_pool(pool: list, patterns: list, tally: dict, sources: dict) -> list:
+    """Apply the alias rule to pooled persons; persons that fail the filters stay as they were.
+
+    sources[login][alias] = the site the alias was linked on (see alias_sources).
+    """
     with ThreadPoolExecutor(max_workers=GH_WORKERS) as pool_exec:
         looked_up = list(pool_exec.map(lambda p: _lookup(p[0], patterns), pool))
     persons = []
@@ -397,8 +400,26 @@ def _relabel_pool(pool: list, patterns: list, tally: dict) -> list:
         for name, site in aliases:
             if name.lower() not in known:
                 tally[site] = tally.get(site, 0) + 1
-        persons.append((list(person) + extra)[:MAX_ALIASES])
+        merged = (list(person) + extra)[:MAX_ALIASES]
+        linked = {name: site for name, site in aliases if name in merged}
+        if linked:
+            sources[merged[0]] = linked
+        persons.append(merged)
     return persons
+
+
+def alias_sources(persons: list) -> dict:
+    """{login: {alias: site}} for labelled persons, looked up again on GitHub.
+
+    For samples written before alias_sources was recorded; same rule as sampling.
+    """
+    from sherlock_project.sites import SitesInformation
+    sites = SitesInformation(os.path.join(ROOT, "sherlock_project", "resources", "data.json"),
+                             honor_exclusions=False)
+    patterns = site_url_patterns({site.name: site.information for site in sites})
+    sources: dict = {}
+    _relabel_pool([tuple(p) for p in persons if len(p) > 1], patterns, {}, sources)
+    return sources
 
 
 def sample_github(out: str, n: int, labelled: int, seed: int, pool_file: str | None = None,
@@ -409,12 +430,13 @@ def sample_github(out: str, n: int, labelled: int, seed: int, pool_file: str | N
     patterns = site_url_patterns({site.name: site.information for site in sites})
     rng = random.Random(seed)
     tally: dict = {}
+    sources: dict = {}
     pool, pool_meta = [], None
     if pool_file:
         with open(pool_file, "rb") as f:
             raw = f.read()
         previous = json.loads(raw)
-        pool = _relabel_pool([tuple(p) for p in previous["persons"]], patterns, tally)
+        pool = _relabel_pool([tuple(p) for p in previous["persons"]], patterns, tally, sources)
         pool_meta = {"procedure": previous.get("procedure"), "seed": previous.get("seed"),
                      "persons": len(pool), "sha256": hashlib.sha256(raw).hexdigest()}
     taken = {a.lower() for p in pool for a in p}
@@ -452,6 +474,8 @@ def sample_github(out: str, n: int, labelled: int, seed: int, pool_file: str | N
                 else:
                     continue
                 taken.update(a.lower() for a in person)
+                if aliases:
+                    sources[user["login"]] = dict(aliases)
                 for _, site in aliases:
                     tally[site] = tally.get(site, 0) + 1
             print(f"  {calls} calls: {len(pairs)} labelled, {len(singles)} single", flush=True)
@@ -470,7 +494,7 @@ def sample_github(out: str, n: int, labelled: int, seed: int, pool_file: str | N
                                if pool_meta else "")),
               "seed": seed, "pages": pages, "candidates": candidates, "github_calls": calls,
               "alias_sites": dict(sorted(tally.items(), key=lambda kv: -kv[1])),
-              "pool": pool_meta, "persons": persons}
+              "pool": pool_meta, "persons": persons, "alias_sources": sources}
     with open(out, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
     print(f"[*] {len(pairs)} labelled + {len(singles)} single persons -> {out}")
@@ -572,8 +596,25 @@ def _trusted(data: dict) -> list:
     return [a for a in data["accounts"] if not a.low_confidence]
 
 
-def person_patterns(data: dict) -> dict:
-    """{"within": patterns, "alias": patterns} for one person's account pairs."""
+def _known_pairs(accounts: list, login: str, linked: dict) -> list:
+    """(GitHub account of the login, account it links to) pairs: true matches by label.
+
+    linked = {alias: site} from the login's own GitHub profile (alias_sources).
+    """
+    by_key = {(a.site, a.aliases[0]): a for a in accounts}
+    github = by_key.get(("GitHub", login))
+    if github is None:
+        return []
+    return [(github, by_key[(site, alias)]) for alias, site in linked.items()
+            if (site, alias) in by_key]
+
+
+def person_patterns(data: dict, login: str = "", linked: dict | None = None) -> dict:
+    """{"within", "alias", "known"} patterns for one person's account pairs.
+
+    "known" holds the labelled true matches (see _known_pairs); it is only used
+    by the held-out check, never by the fit.
+    """
     from sherlock_project import graph
     accounts = [a for a in _trusted(data) if len(set(a.aliases)) == 1]
     found = _kinds_by_pair(graph.find_evidence(accounts, data["profiles"], data["pages"]))
@@ -584,6 +625,8 @@ def person_patterns(data: dict) -> dict:
             groups["within"] = _merge(groups["within"], {_pattern(kinds, UNOBSERVABLE_WITHIN): 1})
         else:
             groups["alias"] = _merge(groups["alias"], {_pattern(kinds): 1})
+    groups["known"] = _merge(*({_pattern(found.get(frozenset((a.id, b.id)), frozenset())): 1}
+                               for a, b in _known_pairs(accounts, login, linked or {})))
     return groups
 
 
@@ -658,7 +701,21 @@ def auc(positive: dict, negative: dict, weights: dict) -> float:
     return (wins + ties / 2) / total if total else float("nan")
 
 
+def _without(patterns: dict, kind: str) -> dict:
+    """Patterns with one kind marked unobserved (scores as absent)."""
+    index = KINDS.index(kind)
+    return _merge(*({p[:index] + (None,) + p[index + 1:]: c} for p, c in patterns.items()))
+
+
 def held_out_check(persons: list, per_person: dict, cross: dict, rng: random.Random) -> dict:
+    """Fit on half the persons, score the other half.
+
+    Two positive sets. "alias pairs" are all cross-alias pairs of a labelled
+    person; most of them are different people who share a username, so their
+    AUC stays near 0.5 by construction. "known matches" are the GitHub account
+    and the profile it links to (true by label). Their GitHub page links that
+    profile, so `link` is masked on both sides for an unbiased comparison.
+    """
     labelled = [p for p in persons if len(p) > 1]
     singles = [p for p in persons if len(p) == 1]
     rng.shuffle(labelled)
@@ -670,7 +727,16 @@ def held_out_check(persons: list, per_person: dict, cross: dict, rng: random.Ran
     positive = _merge(*(per_person[k]["alias"] for k in keys))
     negative = _merge(*(c for (a, b), c in cross.items() if a in keys and b in keys))
     w = fitted["weights"]
-    return {"train_persons": len(train), "test_persons": len(test),
+    known = _without(_merge(*(per_person[k]["known"] for k in keys)), "link")
+    negative_masked = _without(negative, "link")
+    known_check = {
+        "pairs": sum(known.values()),
+        "auc_without_link": auc(known, negative_masked, w),
+        "with_evidence_without_link": sum(c for p, c in known.items() if _score(p, w) > 0),
+        "cross_with_evidence_without_link":
+            sum(c for p, c in negative_masked.items() if _score(p, w) > 0),
+    }
+    return {"train_persons": len(train), "test_persons": len(test), "known_matches": known_check,
             "test_alias_pairs": sum(positive.values()), "test_cross_pairs": sum(negative.values()),
             "auc": auc(positive, negative, w),
             "alias_pairs_with_evidence": sum(c for p, c in positive.items() if _score(p, w) > 0),
@@ -772,7 +838,12 @@ def calibrate(args: argparse.Namespace) -> None:
     persons = [p for p in persons if "+".join(p) in data]
     controls = [scan(c, site_data, args.timeout, args.cache_dir)
                 for c in _random_controls(args.controls, rng)]
-    per_person = {k: person_patterns(d) for k, d in data.items()}
+    linked = sample.get("alias_sources")
+    if linked is None:
+        print("[*] names file has no alias_sources; looking them up on GitHub", flush=True)
+        linked = alias_sources(persons)
+    per_person = {"+".join(p): person_patterns(data["+".join(p)], p[0], linked.get(p[0]))
+                  for p in persons}
     person_pairs = list(combinations(sorted(data), 2))
     person_pairs = rng.sample(person_pairs, min(MAX_CROSS_PERSON_PAIRS, len(person_pairs)))
     cross = {(a, b): cross_patterns(data[a], data[b], rng) for a, b in person_pairs}
