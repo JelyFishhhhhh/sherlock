@@ -10,7 +10,7 @@ import secrets
 
 import requests
 
-MANIFEST_URL = "https://data.sherlockproject.xyz"
+MANIFEST_URL = "https://raw.githubusercontent.com/JelyFishhhhhh/sherlock/master/sherlock_project/resources/data.json"
 EXCLUSIONS_URL = "https://raw.githubusercontent.com/sherlock-project/sherlock/refs/heads/exclusions/false_positive_exclusions.txt"
 
 class SiteInformation:
