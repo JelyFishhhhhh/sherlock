@@ -7,8 +7,8 @@ import pytest
 from sherlock_project.sites import SitesInformation
 
 
-def fetch_local_manifest(honor_exclusions: bool = True) -> dict[str, dict[str, str]]:
-    sites_obj = SitesInformation(data_file_path=os.path.join(os.path.dirname(__file__), "../sherlock_project/resources/data.json"), honor_exclusions=honor_exclusions)
+def fetch_local_manifest() -> dict[str, dict[str, str]]:
+    sites_obj = SitesInformation(data_file_path=os.path.join(os.path.dirname(__file__), "../sherlock_project/resources/data.json"))
     sites_iterable: dict[str, dict[str, str]] = {site.name: site.information for site in sites_obj}
     return sites_iterable
 
@@ -19,9 +19,7 @@ def sites_obj():
 
 @pytest.fixture(scope="session")
 def sites_info():
-    # Tests target the local manifest; the upstream exclusion list changes daily
-    # (e.g. it currently drops GitHub) and would make results non-deterministic.
-    yield fetch_local_manifest(honor_exclusions=False)
+    yield fetch_local_manifest()
 
 @pytest.fixture(scope="session")
 def remote_schema():
@@ -42,7 +40,7 @@ def pytest_addoption(parser):
 
 def pytest_generate_tests(metafunc):
     if "chunked_sites" in metafunc.fixturenames:
-        sites_info = fetch_local_manifest(honor_exclusions=False)
+        sites_info = fetch_local_manifest()
 
         # Ingest and apply site selections
         site_filter: str | None = metafunc.config.getoption("--chunked-sites")
