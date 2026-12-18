@@ -790,7 +790,7 @@ def main():
             # If --json parameter is a number, interpret it as a pull request number
             if args.json_file and args.json_file.isnumeric():
                 pull_number = args.json_file
-                pull_url = f"https://api.github.com/repos/sherlock-project/sherlock/pulls/{pull_number}"
+                pull_url = f"https://api.github.com/repos/JelyFishhhhhh/sherlock/pulls/{pull_number}"
                 pull_request_raw = requests.get(pull_url, timeout=10).text
                 pull_request_json = json_loads(pull_request_raw)
 
@@ -800,7 +800,7 @@ def main():
                     sys.exit(1)
 
                 head_commit_sha = pull_request_json["head"]["sha"]
-                json_file_location = f"https://raw.githubusercontent.com/sherlock-project/sherlock/{head_commit_sha}/sherlock_project/resources/data.json"
+                json_file_location = f"https://raw.githubusercontent.com/JelyFishhhhhh/sherlock/{head_commit_sha}/sherlock_project/resources/data.json"
 
             sites = SitesInformation(
                 data_file_path=json_file_location,
